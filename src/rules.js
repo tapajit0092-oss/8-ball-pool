@@ -7,6 +7,15 @@ export function initialGameState() {
   };
 }
 const groupOf = kind => kind === 'solid' ? 'solids' : kind === 'stripe' ? 'stripes' : null;
+export function getRemainingGroupBallIds(balls, group) {
+  const kind = group === 'solids' ? 'solid' : group === 'stripes' ? 'stripe' : null;
+  if (!kind) return [];
+  return balls
+    .filter(ball => ball.active && ball.kind === kind)
+    .map(ball => ball.id)
+    .sort((a, b) => a - b);
+}
+
 export function evaluateShot(state, report, remaining, remainingBefore = remaining) {
   if (state.gameOver) return state;
   const player = state.currentPlayer, opponent = 1 - player;

@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { initialGameState, evaluateShot } from '../src/rules.js';
+import { initialGameState, evaluateShot, getRemainingGroupBallIds } from '../src/rules.js';
+
+test('remaining group ball IDs are ordered and exclude pocketed balls',()=>{
+  const balls=[
+    {id:7,kind:'solid',active:true},
+    {id:2,kind:'solid',active:false},
+    {id:10,kind:'stripe',active:true},
+    {id:1,kind:'solid',active:true},
+    {id:8,kind:'eight',active:true}
+  ];
+  assert.deepEqual(getRemainingGroupBallIds(balls,'solids'),[1,7]);
+  assert.deepEqual(getRemainingGroupBallIds(balls,'stripes'),[10]);
+  assert.deepEqual(getRemainingGroupBallIds(balls,null),[]);
+});
 
 test('break pot retains breaker and keeps table open',()=>{
   const s=initialGameState();

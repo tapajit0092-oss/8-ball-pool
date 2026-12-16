@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { BALL_R, TABLE_X, TABLE_Z, POCKETS, FIXED_DT, createBall, stepPhysics, applyShot, allStopped, legalCuePosition, calculatePullPower, isInBreakKitchen } from './physics.js';
-import { initialGameState, evaluateShot } from './rules.js';
+import { initialGameState, evaluateShot, getRemainingGroupBallIds } from './rules.js';
 import './style.css';
 
 // Accept both element IDs and CSS selectors. The spin control uses `.spin-ball`.
@@ -32,9 +32,9 @@ app.innerHTML=`
       <div id="toast"></div>
     </section>
     <div class="match-hud">
-      <div class="player-card active" id="p1-card"><div class="avatar">P1</div><div class="player-meta"><b>PLAYER 1</b><small id="p1-group">Not assigned</small></div><span class="turn-dot"></span></div>
+      <div class="player-card active" id="p1-card"><div class="avatar">P1</div><div class="player-meta"><b>PLAYER 1</b><small id="p1-group">Not assigned</small><div class="ball-progress" id="p1-progress" aria-label="Player 1 balls remaining"></div></div><span class="turn-dot"></span></div>
       <div class="versus"><span>PLAYER 1</span><b>VS</b><span>PLAYER 2</span></div>
-      <div class="player-card" id="p2-card"><div class="avatar blue">P2</div><div class="player-meta"><b>PLAYER 2</b><small id="p2-group">Not assigned</small></div><span class="turn-dot"></span></div>
+      <div class="player-card" id="p2-card"><div class="avatar blue">P2</div><div class="player-meta"><b>PLAYER 2</b><small id="p2-group">Not assigned</small><div class="ball-progress" id="p2-progress" aria-label="Player 2 balls remaining"></div></div><span class="turn-dot"></span></div>
     </div>
     <button id="spin-open" class="spin-open" aria-label="Cue spin settings"><span class="spin-open-ball">●</span><small>SPIN</small></button>
     <div id="spin-modal" class="spin-modal hidden">
@@ -82,6 +82,7 @@ const wood=mat(0x54251f,.24,.12), woodDark=mat(0x160e14,.3,.08), felt=mat(0x087d
 const sphereGeo=new THREE.SphereGeometry(BALL_R,32,24);
 const ballMeshes=new Map();
 const balls=[];
+const groupHighlightRings=new Map();
 let game=initialGameState();
 let aiming=false, pointerDown=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
 let cueSensitivity=1.0, pullStartPoint={x:0,z:0};
@@ -92,6 +93,8 @@ let cueBallPlacement=false, pendingShot=null, shotEvents=null, firstObject=null,
 let accumulator=0, lastTime=performance.now(), paused=false, shotRemainingStart={solids:7,stripes:7};
 let onlinePeer=null, onlineConn=null, onlineRole='offline', onlineRoom='', lastNetworkSend=0, lastAimSend=0;
 let remoteSnapshotAt=0;
+let remoteCueTarget=null;
+let groupHighlightKey='', groupHighlightStartedAt=0;
 let remoteWinnerShown=false;
 const onlineStatus = msg => { const el=$('online-status'); if(el) el.textContent=msg; };
 function setOnlineRole(role, room){
@@ -145,6 +148,17 @@ function sendAimState(force=false){
   lastAimSend=now;
   sendNetwork({type:'aim',direction:{x:aimDirection.x,z:aimDirection.z},power:shotPower,aiming});
 }
+function setRemoteCueTarget(data){
+  const d=data?.direction;
+  if(!d)return;
+  const x=Number(d.x),z=Number(d.z),length=Math.hypot(x,z);
+  if(!Number.isFinite(x)||!Number.isFinite(z)||length<=.0001)return;
+  remoteCueTarget={
+    direction:{x:x/length,z:z/length},
+    power:Math.max(0,Math.min(1,Number(data.power)||0)),
+    aiming:Boolean(data.aiming)
+  };
+}
 function serialiseGame(){
   return {game,balls:balls.map(b=>({...b})),shotEvents,firstObject,shotRemainingStart,
     cueState:{direction:{x:aimDirection.x,z:aimDirection.z},power:shotPower,aiming}};
@@ -160,17 +174,12 @@ function applyNetworkSnapshot(data){
     const mesh=ballMeshes.get(b.id);if(mesh){mesh.visible=b.active;mesh.position.set(b.x,.666,b.z);}
   }
   shotEvents=data.shotEvents||null;firstObject=data.firstObject||null;shotRemainingStart=data.shotRemainingStart||shotRemainingStart;
-  // The guest is player 2, so only apply the host's cue preview while player 1
-  // is at the table. This prevents an incoming snapshot from fighting the
-  // guest's own local drag animation.
+  // Only preview the host's cue while the host is aiming; never overwrite the
+  // guest's local pointer state during the guest's turn.
   if(game.currentPlayer===0&&data.cueState?.direction){
-    const d=data.cueState.direction, length=Math.hypot(d.x,d.z);
-    if(Number.isFinite(d.x)&&Number.isFinite(d.z)&&length>.0001){
-      aimDirection={x:d.x/length,z:d.z/length};
-      aimTargetDirection={...aimDirection};
-    }
-    shotPower=Math.max(0,Math.min(1,Number(data.cueState.power)||0));
-    aiming=Boolean(data.cueState.aiming);
+    setRemoteCueTarget(data.cueState);
+  }else{
+    remoteCueTarget=null;
   }
   updatePlayerUI();
   if(!game.gameOver)remoteWinnerShown=false;
@@ -186,18 +195,13 @@ function handleNetworkMessage(msg){
   if(msg.type==='snapshot'){applyNetworkSnapshot(msg.state);return;}
   if(onlineRole!=='host')return;
   if(msg.type==='aim'&&game.currentPlayer===1&&allStopped(balls)&&!game.gameOver&&!game.ballInHand){
-    const d=msg.direction||{}, length=Math.hypot(d.x,d.z);
-    if(Number.isFinite(d.x)&&Number.isFinite(d.z)&&length>.0001){
-      aimDirection={x:d.x/length,z:d.z/length};
-      aimTargetDirection={...aimDirection};
-      shotPower=Math.max(0,Math.min(1,Number(msg.power)||0));
-      aiming=Boolean(msg.aiming);
-      const cue=balls.find(b=>b.id===0);if(cue?.active)drawGuide(cue);
-    }
+    setRemoteCueTarget(msg);
     return;
   }
   if(msg.type==='shot'&&game.currentPlayer===1&&allStopped(balls)&&!game.gameOver&&!game.ballInHand){
     breakPlacement=false;if(breakGuideGroup)breakGuideGroup.visible=false;
+    remoteCueTarget=null;aiming=false;guideLine.visible=false;targetLine.visible=false;
+    if(drawGuide.contactRing)drawGuide.contactRing.visible=false;
     const cue=balls.find(b=>b.id===0);shotRemainingStart=remainingGroups();
     aimDirection=msg.direction;spin=msg.spin||{x:0,y:0};shotPower=msg.power;
     applyShot(cue,aimDirection,shotPower,spin);
@@ -229,6 +233,20 @@ const guideLine=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMat
 scene.add(guideLine);
 const targetLine=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:0x8be0b2,transparent:true,opacity:.9,depthTest:false}));
 scene.add(targetLine);
+
+function updateLinePoints(line,points){
+  let position=line.geometry.getAttribute('position');
+  if(!position||position.count!==points.length){
+    line.geometry.dispose();
+    line.geometry=new THREE.BufferGeometry().setFromPoints(points);
+    position=line.geometry.getAttribute('position');
+    position.setUsage(THREE.DynamicDrawUsage);
+  }else{
+    points.forEach((point,index)=>position.setXYZ(index,point.x,point.y,point.z));
+    position.needsUpdate=true;
+  }
+  line.geometry.computeBoundingSphere();
+}
 
 function makeCanvasBallTexture(number,kind){
   const canvas=document.createElement('canvas'); canvas.width=512; canvas.height=256;
@@ -379,9 +397,36 @@ function updatePlayerUI(){
   $('p2-card').classList.toggle('active',game.currentPlayer===1);
   $('p1-group').textContent=game.groups[0]||'Not assigned';
   $('p2-group').textContent=game.groups[1]||'Not assigned';
+  updateBallProgress(0);
+  updateBallProgress(1);
+  const nextHighlightKey=`${game.currentPlayer}:${game.groups.join(':')}:${game.shotNumber}:${game.ballInHand}`;
+  if(nextHighlightKey!==groupHighlightKey){
+    groupHighlightKey=nextHighlightKey;
+    groupHighlightStartedAt=performance.now();
+  }
   $('table-hint').textContent=game.ballInHand?'BALL IN HAND: drag the cue ball to a legal spot':breakPlacement?'BREAK: drag the cue ball within the marked left area, then aim and shoot':game.message;
   const sideNote=$('side-note');
   if(sideNote)sideNote.textContent=game.ballInHand?'Place the cue ball, then aim your shot.':'Hold and pull back to set your shot.';
+}
+function updateBallProgress(player){
+  const group=game.groups[player];
+  const ids=getRemainingGroupBallIds(balls,group);
+  if(group&&ids.length===0&&balls.some(ball=>ball.id===8&&ball.active))ids.push(8);
+  const progress=$(`p${player+1}-progress`);
+  const key=ids.join(',');
+  if(progress.dataset.ballIds===key)return;
+  progress.dataset.ballIds=key;
+  progress.replaceChildren(...ids.map(id=>{
+    const ball=balls.find(item=>item.id===id);
+    const icon=document.createElement('span');
+    const kind=ball?.kind==='stripe'?'stripe':id===8?'eight':'solid';
+    icon.className=`progress-ball ${kind}`;
+    icon.style.setProperty('--ball-color',ballColor(id));
+    icon.textContent=String(id);
+    icon.setAttribute('aria-hidden','true');
+    return icon;
+  }));
+  progress.setAttribute('aria-label',`Player ${player+1}: ${ids.length} target balls remaining`);
 }
 function showModal(title,text,action='CONTINUE'){
   $('modal-title').textContent=title;$('modal-text').textContent=text;$('modal-action').textContent=action;$('modal').classList.remove('hidden');
@@ -486,15 +531,13 @@ function drawGuide(cue){
   const start=new THREE.Vector3(cue.x+dir.x*(BALL_R*1.08),y,cue.z+dir.y*(BALL_R*1.08));
   const guideDistance=endT*.82;
   const end=new THREE.Vector3(cue.x+dir.x*guideDistance,y,cue.z+dir.y*guideDistance);
-  guideLine.geometry.dispose();
-  guideLine.geometry=new THREE.BufferGeometry().setFromPoints([start,end]);
+  updateLinePoints(guideLine,[start,end]);
   guideLine.visible=true;
   if(hitBall&&hitPoint&&hitNormal&&nearest<=railT){
     const contact=new THREE.Vector3(hitPoint.x,y,hitPoint.y);
     const objectStart=new THREE.Vector3(hitBall.x+hitNormal.x*BALL_R,y,hitBall.z+hitNormal.y*BALL_R);
     const objectEnd=new THREE.Vector3(hitBall.x+hitNormal.x*.40,y,hitBall.z+hitNormal.y*.40);
-    targetLine.geometry.dispose();
-    targetLine.geometry=new THREE.BufferGeometry().setFromPoints([objectStart,objectEnd]);
+    updateLinePoints(targetLine,[objectStart,objectEnd]);
     targetLine.visible=true;
     // A small aiming ring marks the projected contact point on the object ball.
     if(!drawGuide.contactRing){
@@ -516,6 +559,57 @@ function updateCueVisual(){
   cueGroup.position.set(cue.x-d.x*(.72+shotPower*.46),.685,cue.z-d.z*(.72+shotPower*.46));
   cueGroup.rotation.y=Math.atan2(d.x,d.z);
   cueBody.scale.set(1,1,1);
+}
+function updateRemoteCuePreview(frame){
+  const remoteTurn=(onlineRole==='host'&&game.currentPlayer===1)||(onlineRole==='guest'&&game.currentPlayer===0);
+  if(!remoteTurn||!remoteCueTarget||!allStopped(balls)||game.ballInHand||game.gameOver)return;
+  const blend=1-Math.exp(-24*frame);
+  const currentAngle=Math.atan2(aimDirection.z,aimDirection.x);
+  const targetAngle=Math.atan2(remoteCueTarget.direction.z,remoteCueTarget.direction.x);
+  const angleDelta=Math.atan2(Math.sin(targetAngle-currentAngle),Math.cos(targetAngle-currentAngle));
+  const nextAngle=currentAngle+angleDelta*blend;
+  aimDirection={x:Math.cos(nextAngle),z:Math.sin(nextAngle)};
+  aimTargetDirection={...remoteCueTarget.direction};
+  shotPower+=(remoteCueTarget.power-shotPower)*blend;
+  aiming=remoteCueTarget.aiming;
+  const cue=balls.find(b=>b.id===0);
+  if(cue?.active&&(Math.abs(angleDelta)>.00005||!guideLine.visible))drawGuide(cue);
+}
+function getGroupHighlightRing(ball){
+  let ring=groupHighlightRings.get(ball.id);
+  if(!ring){
+    const material=new THREE.MeshBasicMaterial({
+      color:ball.kind==='solid'?0xffd66e:0x73edff,
+      transparent:true,opacity:0,depthTest:false,depthWrite:false
+    });
+    ring=new THREE.Mesh(new THREE.TorusGeometry(BALL_R*1.38,.003,6,36),material);
+    ring.rotation.x=Math.PI/2;
+    ring.renderOrder=15;
+    ring.visible=false;
+    scene.add(ring);
+    groupHighlightRings.set(ball.id,ring);
+  }
+  return ring;
+}
+function updateGroupHighlights(now){
+  const group=game.groups[game.currentPlayer];
+  const groupKind=group==='solids'?'solid':group==='stripes'?'stripe':null;
+  const hasGroupBalls=groupKind&&balls.some(ball=>ball.active&&ball.kind===groupKind);
+  const highlightEight=Boolean(group&& !hasGroupBalls && balls.some(ball=>ball.id===8&&ball.active));
+  const elapsed=now-groupHighlightStartedAt;
+  const pulseActive=Boolean(group)&&!game.gameOver&&!game.ballInHand&&allStopped(balls)&&elapsed>=0&&elapsed<2100;
+  const pulse=pulseActive?Math.max(0,Math.sin(Math.PI*((elapsed%700)/700))):0;
+  for(const ball of balls){
+    if(ball.id===0)continue;
+    let ring=groupHighlightRings.get(ball.id);
+    const target=ball.active&&(ball.id===8?highlightEight:ball.kind===groupKind);
+    if(target&&pulseActive)ring=getGroupHighlightRing(ball);
+    if(!ring)continue;
+    ring.position.set(ball.x,.644,ball.z);
+    ring.visible=Boolean(target&&pulseActive&&pulse>.015);
+    ring.material.opacity=.88*pulse;
+    ring.scale.setScalar(.88+.18*pulse);
+  }
 }
 function shoot(){
   if(onlineRole==='guest'){
@@ -733,6 +827,8 @@ function animate(now){
       const cue=balls.find(b=>b.id===0);if(cue&&cue.active)drawGuide(cue);
     }
   }
+  updateRemoteCuePreview(frame);
+  updateGroupHighlights(now);
   updateCueVisual();
   renderer.render(scene,camera);
 }
