@@ -34,6 +34,17 @@ test('cue scratch gives opponent ball in hand',()=>{
   const next=evaluateShot(s,{pocketed:[{id:0,kind:'cue'}],railHits:1,firstObject:'solid'},{solids:6,stripes:7});
   assert.equal(next.currentPlayer,1);
   assert.equal(next.ballInHand,true);
+  assert.equal(next.ballInHandPlaced,false);
+});
+test('ball in hand stays repositionable until the next shot is resolved',()=>{
+  const s={...initialGameState(),breakShot:false,groups:['solids','stripes'],tableOpen:false};
+  const foul=evaluateShot(s,{pocketed:[{id:0,kind:'cue'}],railHits:1,firstObject:'solid'},{solids:6,stripes:7});
+  const placed={...foul,ballInHandPlaced:true};
+  assert.equal(placed.ballInHand,true);
+  assert.equal(placed.ballInHandPlaced,true);
+  const afterShot=evaluateShot(placed,{pocketed:[],railHits:1,firstObject:'stripe'},{solids:6,stripes:7});
+  assert.equal(afterShot.ballInHand,false);
+  assert.equal(afterShot.ballInHandPlaced,false);
 });
 test('early eight ball ends match for opponent',()=>{
   const s={...initialGameState(),breakShot:false,groups:['solids','stripes'],tableOpen:false};

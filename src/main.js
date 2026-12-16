@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { BALL_R, TABLE_X, TABLE_Z, POCKETS, FIXED_DT, createBall, stepPhysics, applyShot, allStopped, legalCuePosition, calculatePullPower, isInBreakKitchen } from './physics.js';
+import { BALL_R, TABLE_X, TABLE_Z, TABLE_EDGE_X, TABLE_EDGE_Z, BREAK_LINE_X, POCKET_R, POCKET_OUTER_R, POCKET_X, POCKET_Z, CUSHION_THICKNESS, POCKET_JAW_CLEARANCE, CORNER_POCKET_JAW_CLEARANCE, POCKET_JAW_REACH, POCKETS, FIXED_DT, createBall, stepPhysics, applyShot, allStopped, legalCuePosition, calculatePullPower, isInBreakKitchen, pocketJawCurvePoints } from './physics.js';
 import { initialGameState, evaluateShot, getRemainingGroupBallIds } from './rules.js';
 import './style.css';
 
@@ -61,6 +61,7 @@ app.innerHTML=`
 const scene=new THREE.Scene();
 scene.background=new THREE.Color(0x101b22);
 const camera=new THREE.OrthographicCamera(-1.8,1.8,1.8,-1.8,.1,100);
+let cameraViewHeight=2.05;
 camera.position.set(0,7.2,1.45); camera.lookAt(0,.48,0);
 let renderer;
 try {
@@ -78,7 +79,7 @@ const rimLight=new THREE.DirectionalLight(0x5ce3ef,1.15);rimLight.position.set(4
 const keyLight=new THREE.DirectionalLight(0xffe7c4,2.8); keyLight.position.set(-2,9,2); keyLight.castShadow=true; keyLight.shadow.mapSize.set(1024,1024); scene.add(keyLight);
 const fill=new THREE.PointLight(0x78d6a7,48,16); fill.position.set(3,3,-2); scene.add(fill);
 const mat=(color,roughness=.7,metalness=0)=>new THREE.MeshStandardMaterial({color,roughness,metalness});
-const wood=mat(0x54251f,.24,.12), woodDark=mat(0x160e14,.3,.08), felt=mat(0x087d75,.94), cushion=mat(0x08758a,.56,.12), gold=mat(0xcaa65c,.22,.72), pocketMat=mat(0x020409,1), pocketInner=mat(0x050b12,1);
+const wood=mat(0x54251f,.28,.08), woodDark=mat(0x160e14,.34,.04), felt=mat(0xffffff,.96), cushion=mat(0x0e5b34,.76,.02), gold=mat(0xcaa65c,.28,.5), pocketMat=mat(0x020409,1), pocketInner=mat(0x050b12,1);
 const sphereGeo=new THREE.SphereGeometry(BALL_R,32,24);
 const ballMeshes=new Map();
 const balls=[];
@@ -142,7 +143,7 @@ async function joinOnlineRoom(){
 }
 function sendNetwork(payload){if(onlineConn&&onlineConn.open)onlineConn.send(payload);}
 function sendAimState(force=false){
-  if(onlineRole!=='guest'||!canControlTurn()||game.gameOver||game.ballInHand)return;
+  if(onlineRole!=='guest'||!canControlTurn()||game.gameOver||(game.ballInHand&&!game.ballInHandPlaced))return;
   const now=performance.now();
   if(!force&&now-lastAimSend<33)return;
   lastAimSend=now;
@@ -166,6 +167,8 @@ function serialiseGame(){
 function applyNetworkSnapshot(data){
   if(onlineRole!=='guest'||!data)return;
   game=data.game;
+  breakPlacement=game.breakShot&&game.shotNumber===0&&!data.shotEvents;
+  if(breakGuideGroup)breakGuideGroup.visible=breakPlacement;
   const incoming=data.balls||[];
   for(const b of incoming){
     let local=balls.find(x=>x.id===b.id);
@@ -194,16 +197,17 @@ function handleNetworkMessage(msg){
   if(msg.type==='welcome'&&onlineRole==='guest'){onlineStatus('Connected to host');return;}
   if(msg.type==='snapshot'){applyNetworkSnapshot(msg.state);return;}
   if(onlineRole!=='host')return;
-  if(msg.type==='aim'&&game.currentPlayer===1&&allStopped(balls)&&!game.gameOver&&!game.ballInHand){
+  if(msg.type==='aim'&&game.currentPlayer===1&&allStopped(balls)&&!game.gameOver&&(!game.ballInHand||game.ballInHandPlaced)){
     setRemoteCueTarget(msg);
     return;
   }
-  if(msg.type==='shot'&&game.currentPlayer===1&&allStopped(balls)&&!game.gameOver&&!game.ballInHand){
+  if(msg.type==='shot'&&game.currentPlayer===1&&allStopped(balls)&&!game.gameOver&&(!game.ballInHand||game.ballInHandPlaced)){
     breakPlacement=false;if(breakGuideGroup)breakGuideGroup.visible=false;
     remoteCueTarget=null;aiming=false;guideLine.visible=false;targetLine.visible=false;
     if(drawGuide.contactRing)drawGuide.contactRing.visible=false;
     const cue=balls.find(b=>b.id===0);shotRemainingStart=remainingGroups();
     aimDirection=msg.direction;spin=msg.spin||{x:0,y:0};shotPower=msg.power;
+    game.ballInHand=false;game.ballInHandPlaced=false;
     applyShot(cue,aimDirection,shotPower,spin);
     shotEvents={pocketed:[],railHits:0,ballHits:0};firstObject=null;game.shotNumber++;
     shotPower=0;updatePlayerUI();
@@ -214,7 +218,7 @@ function handleNetworkMessage(msg){
   }
   if(msg.type==='place'&&game.currentPlayer===1&&game.ballInHand){
     if(legalCuePosition(msg.x,msg.z,balls,0)){
-      const cue=balls.find(b=>b.id===0);cue.active=true;cue.x=msg.x;cue.z=msg.z;cue.vx=cue.vz=0;game.ballInHand=false;
+      const cue=balls.find(b=>b.id===0);cue.active=true;cue.x=msg.x;cue.z=msg.z;cue.vx=cue.vz=0;game.ballInHandPlaced=true;
       const mesh=ballMeshes.get(0);mesh.visible=true;mesh.position.set(cue.x,.666,cue.z);updatePlayerUI();
     }
   }
@@ -265,6 +269,10 @@ function createBallMesh(b){
   const tex=b.id===0?null:makeCanvasBallTexture(b.id,b.kind);
   const material=tex?new THREE.MeshPhysicalMaterial({map:tex,roughness:.075,metalness:.025,clearcoat:1,clearcoatRoughness:.045}):new THREE.MeshPhysicalMaterial({color:0xf8f8f5,roughness:.065,clearcoat:1,clearcoatRoughness:.04});
   const mesh=new THREE.Mesh(sphereGeo,material);mesh.castShadow=true;mesh.receiveShadow=true;
+  if(b.id===0){
+    const spinMark=new THREE.Mesh(new THREE.CircleGeometry(BALL_R*.2,16),new THREE.MeshBasicMaterial({color:0xa43b34,side:THREE.DoubleSide}));
+    spinMark.rotation.x=-Math.PI/2;spinMark.position.y=BALL_R+.0004;mesh.add(spinMark);
+  }
   mesh.position.set(b.x,.666,b.z);scene.add(mesh);ballMeshes.set(b.id,mesh);return mesh;
 }
 function buildRack(){
@@ -298,80 +306,126 @@ function tableRoundedBox(x,y,z,sx,sy,sz,material,radius=.025,cast=true){
   const m=new THREE.Mesh(new RoundedBoxGeometry(sx,sy,sz,5,bevel),material);
   m.position.set(x,y,z);m.castShadow=cast;m.receiveShadow=true;scene.add(m);return m;
 }
+function tableRail(points,y,height,material){
+  const shape=new THREE.Shape();
+  shape.moveTo(points[0][0],points[0][1]);
+  for(let i=1;i<points.length;i++)shape.lineTo(points[i][0],points[i][1]);
+  shape.closePath();
+  const geometry=new THREE.ExtrudeGeometry(shape,{depth:height,bevelEnabled:false});
+  geometry.rotateX(Math.PI/2);
+  const mesh=new THREE.Mesh(geometry,material);
+  mesh.position.y=y+height/2;mesh.castShadow=true;mesh.receiveShadow=true;scene.add(mesh);
+  return mesh;
+}
 function buildTable(){
   // Floor and heavy timber cabinet.
-  const floor= new THREE.Mesh(new THREE.PlaneGeometry(200,200),mat(0x101c17));floor.rotation.x=-Math.PI/2;floor.position.y=-.25;floor.receiveShadow=true;scene.add(floor);
+  const floor= new THREE.Mesh(new THREE.PlaneGeometry(200,200),mat(0x17181c));floor.rotation.x=-Math.PI/2;floor.position.y=-.25;floor.receiveShadow=true;scene.add(floor);
   tableRoundedBox(0,.43,0,2.82,.22,1.63,wood,.055);
   tableRoundedBox(0,.56,0,2.68,.08,1.49,woodDark,.035);
   const feltCanvas=document.createElement('canvas');feltCanvas.width=512;feltCanvas.height=512;
-  const fc=feltCanvas.getContext('2d');fc.fillStyle='#087b72';fc.fillRect(0,0,512,512);
-  for(let i=0;i<4200;i++){const x=Math.random()*512,y=Math.random()*512,a=.025+Math.random()*.055;fc.fillStyle=`rgba(${Math.random()>.5?'210,255,240':'0,18,28'},${a})`;fc.fillRect(x,y,1+Math.random()*2,1);}
-  const feltTex=new THREE.CanvasTexture(feltCanvas);feltTex.wrapS=feltTex.wrapT=THREE.RepeatWrapping;feltTex.repeat.set(2,1);feltTex.colorSpace=THREE.SRGBColorSpace;
+  const fc=feltCanvas.getContext('2d');
+  const clothGradient=fc.createRadialGradient(256,220,35,256,256,390);
+  clothGradient.addColorStop(0,'#0d743b');clothGradient.addColorStop(.7,'#086333');clothGradient.addColorStop(1,'#054c28');
+  fc.fillStyle=clothGradient;fc.fillRect(0,0,512,512);
+  for(let i=0;i<4200;i++){const x=Math.random()*512,y=Math.random()*512,a=.018+Math.random()*.035;fc.fillStyle=`rgba(${Math.random()>.5?'225,255,230':'0,30,12'},${a})`;fc.fillRect(x,y,1+Math.random()*2,1);}
+  const feltTex=new THREE.CanvasTexture(feltCanvas);feltTex.wrapS=feltTex.wrapT=THREE.RepeatWrapping;
+  feltTex.repeat.set(1/TABLE_EDGE_X,1/(2*TABLE_EDGE_Z));feltTex.offset.set(1,.5);feltTex.colorSpace=THREE.SRGBColorSpace;
   felt.map=feltTex;felt.roughness=.98;
-  tableRoundedBox(0,.615,0,2.48,.045,1.29,felt,.018,false);
+  const clothShape=new THREE.Shape();
+  clothShape.moveTo(-TABLE_EDGE_X+POCKET_OUTER_R,TABLE_EDGE_Z);
+  clothShape.lineTo(-POCKET_OUTER_R,TABLE_EDGE_Z);
+  clothShape.absarc(0,TABLE_EDGE_Z,POCKET_OUTER_R,Math.PI,Math.PI*2,false);
+  clothShape.lineTo(TABLE_EDGE_X-POCKET_OUTER_R,TABLE_EDGE_Z);
+  clothShape.absarc(TABLE_EDGE_X,TABLE_EDGE_Z,POCKET_OUTER_R,Math.PI,Math.PI*1.5,false);
+  clothShape.lineTo(TABLE_EDGE_X,-TABLE_EDGE_Z+POCKET_OUTER_R);
+  clothShape.absarc(TABLE_EDGE_X,-TABLE_EDGE_Z,POCKET_OUTER_R,Math.PI/2,Math.PI,false);
+  clothShape.lineTo(POCKET_OUTER_R,-TABLE_EDGE_Z);
+  clothShape.absarc(0,-TABLE_EDGE_Z,POCKET_OUTER_R,0,Math.PI,false);
+  clothShape.lineTo(-TABLE_EDGE_X+POCKET_OUTER_R,-TABLE_EDGE_Z);
+  clothShape.absarc(-TABLE_EDGE_X,-TABLE_EDGE_Z,POCKET_OUTER_R,0,Math.PI/2,false);
+  clothShape.lineTo(-TABLE_EDGE_X,TABLE_EDGE_Z-POCKET_OUTER_R);
+  clothShape.absarc(-TABLE_EDGE_X,TABLE_EDGE_Z,POCKET_OUTER_R,Math.PI*1.5,Math.PI*2,false);
+  clothShape.closePath();
+  const clothGeometry=new THREE.ExtrudeGeometry(clothShape,{depth:.045,bevelEnabled:false,curveSegments:20});
+  clothGeometry.rotateX(Math.PI/2);
+  const clothMesh=new THREE.Mesh(clothGeometry,[felt,pocketInner]);
+  clothMesh.position.y=.6375;clothMesh.receiveShadow=true;scene.add(clothMesh);
   // Break kitchen: translucent restricted placement area and a clear baulk line.
   breakGuideGroup=new THREE.Group();
-  const kitchen=new THREE.Mesh(new THREE.PlaneGeometry(.60,1.12),new THREE.MeshBasicMaterial({color:0x9de5ee,transparent:true,opacity:.055,depthWrite:false}));
-  kitchen.rotation.x=-Math.PI/2;kitchen.position.set(-.86,.640,0);breakGuideGroup.add(kitchen);
-  const baulkPts=[new THREE.Vector3(-.52,.646,-.565),new THREE.Vector3(-.52,.646,.565)];
-  const baulkLine=new THREE.Line(new THREE.BufferGeometry().setFromPoints(baulkPts),new THREE.LineBasicMaterial({color:0xe8d09a,transparent:true,opacity:.92}));
+  const kitchenMinX=-TABLE_X+BALL_R,kitchenWidth=BREAK_LINE_X-kitchenMinX;
+  const kitchen=new THREE.Mesh(new THREE.PlaneGeometry(kitchenWidth,2*(TABLE_Z-BALL_R)),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.035,depthWrite:false}));
+  kitchen.rotation.x=-Math.PI/2;kitchen.position.set((kitchenMinX+BREAK_LINE_X)/2,.640,0);breakGuideGroup.add(kitchen);
+  const baulkPts=[new THREE.Vector3(BREAK_LINE_X,.646,-(TABLE_Z-BALL_R)),new THREE.Vector3(BREAK_LINE_X,.646,TABLE_Z-BALL_R)];
+  const baulkLine=new THREE.Line(new THREE.BufferGeometry().setFromPoints(baulkPts),new THREE.LineBasicMaterial({color:0xf4f5ef,transparent:true,opacity:.94}));
   baulkLine.renderOrder=8;breakGuideGroup.add(baulkLine);
   scene.add(breakGuideGroup);
   // Cushion rails leave six pocket mouths.
-  const railY=.70, railH=.16, railT=.105;
-  // Six correctly positioned pocket openings: four corners and two side pockets.
-  for(const z of [-.695,.695]){
-    tableRoundedBox(-.58,railY,z,.88,railH,railT,cushion,.035);
-    tableRoundedBox(.58,railY,z,.88,railH,railT,cushion,.035);
+  const railY=.70, railH=.16, railT=CUSHION_THICKNESS;
+  const sidePocketClearance=POCKET_JAW_CLEARANCE;
+  const outerPocketClearance=POCKET_JAW_CLEARANCE-POCKET_JAW_REACH;
+  const endRailLength=POCKET_X-2*outerPocketClearance;
+  const sideRailLength=2*(POCKET_Z-outerPocketClearance);
+  for(const sideZ of [-1,1]){
+    const innerZ=sideZ*TABLE_Z,outerZ=sideZ*(TABLE_Z+railT);
+    for(const sideX of [-1,1]){
+      const cornerJaw=pocketJawCurvePoints(
+        {x:sideX*(POCKET_X-CORNER_POCKET_JAW_CLEARANCE),z:innerZ},
+        {x:sideX*(POCKET_X-CORNER_POCKET_JAW_CLEARANCE+POCKET_JAW_REACH),z:outerZ},
+        {x:sideX*POCKET_X,z:sideZ*POCKET_Z}
+      ).slice(1).map(point=>[point.x,point.z]);
+      tableRail([
+        [sideX*sidePocketClearance,innerZ],
+        [sideX*(POCKET_X-CORNER_POCKET_JAW_CLEARANCE),innerZ],
+        ...cornerJaw,
+        [sideX*outerPocketClearance,outerZ]
+      ],railY,railH,cushion);
+    }
   }
-  for(const x of [-1.285,1.285]){
-    tableRoundedBox(x,railY,-.34,railT,railH,.45,cushion,.035);
-    tableRoundedBox(x,railY,.34,railT,railH,.45,cushion,.035);
+  for(const sideX of [-1,1]){
+    const innerX=sideX*TABLE_X,outerX=sideX*(TABLE_X+railT);
+    const innerEnd=POCKET_Z-CORNER_POCKET_JAW_CLEARANCE,outerEnd=innerEnd+POCKET_JAW_REACH;
+    const upperJaw=pocketJawCurvePoints(
+      {x:innerX,z:innerEnd},
+      {x:outerX,z:outerEnd},
+      {x:sideX*POCKET_X,z:POCKET_Z}
+    ).slice(1).map(point=>[point.x,point.z]);
+    const lowerJaw=pocketJawCurvePoints(
+      {x:innerX,z:-innerEnd},
+      {x:outerX,z:-outerEnd},
+      {x:sideX*POCKET_X,z:-POCKET_Z}
+    ).slice(1).reverse().slice(1).map(point=>[point.x,point.z]);
+    tableRail([
+      [innerX,-innerEnd],
+      [innerX,innerEnd],
+      ...upperJaw,
+      [outerX,-outerEnd],
+      ...lowerJaw
+    ],railY,railH,cushion);
   }
-  // Recessed pocket wells sit below the cloth, not on top as raised obstacles.
+  const pocketWellProfile=[
+    new THREE.Vector2(POCKET_OUTER_R,0),
+    new THREE.Vector2(POCKET_OUTER_R*.9,-.012),
+    new THREE.Vector2(POCKET_R*.9,-.04),
+    new THREE.Vector2(POCKET_R*.64,-.08),
+    new THREE.Vector2(POCKET_R*.3,-.12)
+  ];
+  const pocketWellGeometry=new THREE.LatheGeometry(pocketWellProfile,48);
+  const pocketWellMaterial=new THREE.MeshStandardMaterial({color:0x050607,roughness:1,side:THREE.DoubleSide});
+  const pocketBottomMaterial=new THREE.MeshBasicMaterial({color:0x000000});
   for(const [x,z] of POCKETS){
-    // Deep black pocket mouths, with a soft shadow bevel and no bright decorative ring.
-    const shadowMouth=new THREE.Mesh(
-      new THREE.CircleGeometry(.091,56),
-      new THREE.MeshBasicMaterial({color:0x020407})
-    );
-    shadowMouth.rotation.x=-Math.PI/2;
-    shadowMouth.position.set(x,.639,z);
-    shadowMouth.renderOrder=4;
-    scene.add(shadowMouth);
+    const pocketWell=new THREE.Mesh(pocketWellGeometry,pocketWellMaterial);
+    pocketWell.position.set(x,.6375,z);scene.add(pocketWell);
 
-    const blackOpening=new THREE.Mesh(
-      new THREE.CircleGeometry(.078,56),
-      new THREE.MeshBasicMaterial({color:0x000000})
-    );
-    blackOpening.rotation.x=-Math.PI/2;
-    blackOpening.position.set(x,.642,z);
-    blackOpening.renderOrder=5;
-    scene.add(blackOpening);
-
-    // A short dark throat below the cloth gives the opening visible depth.
-    const throat=new THREE.Mesh(
-      new THREE.CylinderGeometry(.078,.035,.19,48,1,true),
-      new THREE.MeshBasicMaterial({color:0x010204,side:THREE.DoubleSide})
-    );
-    throat.position.set(x,.535,z);
-    scene.add(throat);
-    const bottom=new THREE.Mesh(
-      new THREE.CircleGeometry(.035,40),
-      new THREE.MeshBasicMaterial({color:0x000000})
-    );
-    bottom.rotation.x=-Math.PI/2;
-    bottom.position.set(x,.438,z);
-    scene.add(bottom);
+    const pocketBottom=new THREE.Mesh(new THREE.CircleGeometry(POCKET_R*.3,40),pocketBottomMaterial);
+    pocketBottom.rotation.x=-Math.PI/2;pocketBottom.position.set(x,.5175,z);scene.add(pocketBottom);
   }
-  // Gold rail inlays are split around the middle pockets.
+  // Rail inlays stop at each pocket jaw.
   for(const z of [-.755,.755]){
-    tableBox(-.58,.79,z,.88,.025,.025,gold,false);
-    tableBox(.58,.79,z,.88,.025,.025,gold,false);
+    tableBox(-POCKET_X/2,.79,z,endRailLength,.025,.025,gold,false);
+    tableBox(POCKET_X/2,.79,z,endRailLength,.025,.025,gold,false);
   }
   for(const x of [-1.34,1.34]){
-    tableBox(x,.79,-.34,.025,.025,.45,gold,false);
-    tableBox(x,.79,.34,.025,.025,.45,gold,false);
+    tableBox(x,.79,0,.025,.025,sideRailLength,gold,false);
   }
   // Diamonds along the rails.
   for(let i=-4;i<=4;i++){
@@ -391,7 +445,7 @@ function updatePlayerUI(){
   if(breakGuideGroup)breakGuideGroup.visible=breakPlacement;
   $('turn-label').textContent=`PLAYER ${game.currentPlayer+1}'S TURN`;
   const shootButton=$('shoot-btn');
-  if(shootButton)shootButton.disabled=!canControlTurn()||!allStopped(balls)||game.gameOver||game.ballInHand||!aiming;
+  if(shootButton)shootButton.disabled=!canControlTurn()||!allStopped(balls)||game.gameOver||(game.ballInHand&&!game.ballInHandPlaced)||!aiming;
   $('group-label').textContent=game.tableOpen?'OPEN TABLE':game.groups[game.currentPlayer]?.toUpperCase()||'OPEN TABLE';
   $('p1-card').classList.toggle('active',game.currentPlayer===0);
   $('p2-card').classList.toggle('active',game.currentPlayer===1);
@@ -404,9 +458,13 @@ function updatePlayerUI(){
     groupHighlightKey=nextHighlightKey;
     groupHighlightStartedAt=performance.now();
   }
-  $('table-hint').textContent=game.ballInHand?'BALL IN HAND: drag the cue ball to a legal spot':breakPlacement?'BREAK: drag the cue ball within the marked left area, then aim and shoot':game.message;
+  $('table-hint').textContent=game.ballInHand
+    ?game.ballInHandPlaced?'BALL IN HAND: move the cue ball again or aim and shoot':'BALL IN HAND: place the cue ball on a legal spot'
+    :breakPlacement?'BREAK: drag the cue ball within the marked left area, then aim and shoot':game.message;
   const sideNote=$('side-note');
-  if(sideNote)sideNote.textContent=game.ballInHand?'Place the cue ball, then aim your shot.':'Hold and pull back to set your shot.';
+  if(sideNote)sideNote.textContent=game.ballInHand
+    ?game.ballInHandPlaced?'You can reposition the cue ball until you shoot.':'Place the cue ball; you can move it again before shooting.'
+    :'Hold and pull back to set your shot.';
 }
 function updateBallProgress(player){
   const group=game.groups[player];
@@ -491,7 +549,8 @@ function updateAim(point){
     return;
   }
   // Aim direction is captured at pointer-down. Dragging only changes pull distance.
-  shotPower=calculatePullPower(pullStartPoint,point,lockedAimDirection,cueSensitivity);
+  const referenceViewHeight=window.innerWidth<700?1.82:1.72;
+  shotPower=calculatePullPower(pullStartPoint,point,lockedAimDirection,cueSensitivity*referenceViewHeight/cameraViewHeight);
   aimDirection={x:lockedAimDirection.x,z:lockedAimDirection.z};
   $('power-fill').style.width=`${shotPower*100}%`;
   $('side-power').style.width=`${shotPower*100}%`;
@@ -554,7 +613,7 @@ function drawGuide(cue){
 }
 function updateCueVisual(){
   const cue=balls.find(b=>b.id===0);if(!cue||!cue.active){cueGroup.visible=false;return;}
-  cueGroup.visible=allStopped(balls)&&!game.ballInHand&&!game.gameOver;
+  cueGroup.visible=allStopped(balls)&&(!game.ballInHand||game.ballInHandPlaced)&&!game.gameOver;
   const d=new THREE.Vector3(aimDirection.x,0,aimDirection.z);
   cueGroup.position.set(cue.x-d.x*(.72+shotPower*.46),.685,cue.z-d.z*(.72+shotPower*.46));
   cueGroup.rotation.y=Math.atan2(d.x,d.z);
@@ -562,7 +621,7 @@ function updateCueVisual(){
 }
 function updateRemoteCuePreview(frame){
   const remoteTurn=(onlineRole==='host'&&game.currentPlayer===1)||(onlineRole==='guest'&&game.currentPlayer===0);
-  if(!remoteTurn||!remoteCueTarget||!allStopped(balls)||game.ballInHand||game.gameOver)return;
+  if(!remoteTurn||!remoteCueTarget||!allStopped(balls)||(game.ballInHand&&!game.ballInHandPlaced)||game.gameOver)return;
   const blend=1-Math.exp(-24*frame);
   const currentAngle=Math.atan2(aimDirection.z,aimDirection.x);
   const targetAngle=Math.atan2(remoteCueTarget.direction.z,remoteCueTarget.direction.x);
@@ -613,16 +672,19 @@ function updateGroupHighlights(now){
 }
 function shoot(){
   if(onlineRole==='guest'){
-    if(!canControlTurn()||shotPower<.035)return;
+    if(!canControlTurn()||game.gameOver||!allStopped(balls)||(game.ballInHand&&!game.ballInHandPlaced)||shotPower<.035)return;
     sendNetwork({type:'shot',direction:aimDirection,power:shotPower,spin});
+    game.ballInHand=false;game.ballInHandPlaced=false;
     aiming=false;pointerDown=false;shotPower=0;guideLine.visible=false;targetLine.visible=false;
     $('power-fill').style.width='0%';$('side-power').style.width='0%';$('power-value').textContent='0%';
+    updatePlayerUI();
     return;
   }
   const cue=balls.find(b=>b.id===0);
-  if(!cue||!cue.active||!allStopped(balls)||game.gameOver||game.ballInHand)return;
+  if(!cue||!cue.active||!allStopped(balls)||game.gameOver||(game.ballInHand&&!game.ballInHandPlaced))return;
   if(shotPower<.035){showToast('Pull back farther to add power');return;}
   shotRemainingStart=remainingGroups();
+  game.ballInHand=false;game.ballInHandPlaced=false;
   breakPlacement=false;
   if(breakGuideGroup)breakGuideGroup.visible=false;
   applyShot(cue,aimDirection,shotPower,spin);
@@ -645,14 +707,21 @@ renderer.domElement.addEventListener('pointerdown',e=>{
     return;
   }
   if(game.ballInHand){
-    if(Math.hypot(p.x-cue.x,p.z-cue.z)<.22){
+    if(Math.hypot(p.x-cue.x,p.z-cue.z)<.085){
       pointerDown=true;cueBallPlacement=true;renderer.domElement.setPointerCapture(e.pointerId);updateAim(p);
-    } else if(legalCuePosition(p.x,p.z,balls,0)){
-      if(onlineRole==='guest'){sendNetwork({type:'place',x:p.x,z:p.z});return;}
-      cue.x=p.x;cue.z=p.z;ballMeshes.get(0).position.set(p.x,.666,p.z);
-      game.ballInHand=false;showToast('Cue ball placed');updatePlayerUI();
+      return;
     }
-    return;
+    if(!game.ballInHandPlaced){
+      if(legalCuePosition(p.x,p.z,balls,0)){
+        if(onlineRole==='guest'){
+          game.ballInHandPlaced=true;sendNetwork({type:'place',x:p.x,z:p.z});
+          showToast('Cue ball placed. Reposition or aim and shoot.');updatePlayerUI();return;
+        }
+        cue.x=p.x;cue.z=p.z;ballMeshes.get(0).position.set(p.x,.666,p.z);
+        game.ballInHandPlaced=true;showToast('Cue ball placed. Reposition or aim and shoot.');updatePlayerUI();
+      }
+      return;
+    }
   }
   const dx=p.x-cue.x,dz=p.z-cue.z,len=Math.hypot(dx,dz);
   if(len>.025){
@@ -672,7 +741,7 @@ renderer.domElement.addEventListener('pointermove',e=>{
     const p=screenToTable(e.clientX,e.clientY);lastPointer=p;updateAim(p);
     return;
   }
-  if(game.gameOver||paused||game.ballInHand||!allStopped(balls)||!canControlTurn())return;
+  if(game.gameOver||paused||(game.ballInHand&&!game.ballInHandPlaced)||!allStopped(balls)||!canControlTurn())return;
   const cue=balls.find(b=>b.id===0);
   if(!cue||!cue.active)return;
   const p=screenToTable(e.clientX,e.clientY);
@@ -689,11 +758,12 @@ renderer.domElement.addEventListener('pointerup',e=>{
     if(cue&&legalCuePosition(cue.x,cue.z,balls,0)){
       if(onlineRole==='guest'){
         sendNetwork({type:breakPlacement?'break-place':'place',x:cue.x,z:cue.z});
+        if(!breakPlacement)game.ballInHandPlaced=true;
         showToast('Sending cue-ball position…');
       }else if(breakPlacement){
         showToast('Break position set. Aim and pull back to break.');
       }else{
-        game.ballInHand=false;showToast('Cue ball placed');
+        game.ballInHandPlaced=true;showToast('Cue ball placed. Reposition or aim and shoot.');
       }
       updatePlayerUI();
     } else {
@@ -759,12 +829,6 @@ function updatePhysics(dt){
       if(contacted) firstObject=contacted.kind;
     }
   }
-  const cue=balls.find(b=>b.id===0);
-  // Cue spin creates a modest post-impact roll/curve effect.
-  if(cue&&cue.active){
-    cue.vx+=cue.spinZ*dt*.015;
-    cue.vz-=cue.spinX*dt*.015;
-  }
   if(allStopped(balls)){
     for(const b of balls){if(b.active){b.vx=0;b.vz=0;}}
     // The shot must have contacted a cushion or pocket after first object contact.
@@ -813,11 +877,17 @@ function animate(now){
       const axis=new THREE.Vector3(-b.vz,0,b.vx).normalize();
       mesh.rotateOnWorldAxis(axis,speed*frame/BALL_R);
     }
+    if(b.id===0){
+      const spinFrame=frame*6;
+      mesh.rotateOnWorldAxis(new THREE.Vector3(0,1,0),b.spinX*spinFrame);
+      const spinAxis=new THREE.Vector3(-b.spinDirZ,0,b.spinDirX);
+      if(spinAxis.lengthSq()>.001)mesh.rotateOnWorldAxis(spinAxis.normalize(),b.spinZ*spinFrame);
+    }
   }
-  if(allStopped(balls)&&!game.gameOver&&!game.ballInHand&&guideLine.visible===false){
+  if(allStopped(balls)&&!game.gameOver&&(!game.ballInHand||game.ballInHandPlaced)&&guideLine.visible===false){
     const cue=balls.find(b=>b.id===0);if(cue&&cue.active)drawGuide(cue);
   }
-  if(!pointerDown&&!game.ballInHand&&allStopped(balls)&&canControlTurn()){
+  if(!pointerDown&&(!game.ballInHand||game.ballInHandPlaced)&&allStopped(balls)&&canControlTurn()){
     const blend=1-Math.exp(-18*frame);
     let ax=aimDirection.x+(aimTargetDirection.x-aimDirection.x)*blend;
     let az=aimDirection.z+(aimTargetDirection.z-aimDirection.z)*blend;
@@ -835,7 +905,8 @@ function animate(now){
 function resize(){
   const r=$('viewport').getBoundingClientRect();
   const aspect=r.width/Math.max(1,r.height);
-  const viewH=window.innerWidth<700?1.82:1.72;
+  cameraViewHeight=Math.max(2.05,3.0/aspect);
+  const viewH=cameraViewHeight;
   camera.left=-viewH*aspect/2;camera.right=viewH*aspect/2;
   camera.top=viewH/2;camera.bottom=-viewH/2;
   camera.updateProjectionMatrix();renderer.setSize(r.width,r.height);

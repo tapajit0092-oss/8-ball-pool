@@ -1,30 +1,108 @@
 // Deterministic fixed-step pool physics in table-plane coordinates (x, z).
 export const BALL_R = 0.029;
-export const TABLE_X = 1.16;
-export const TABLE_Z = 0.58;
-// This represents the playable mouth, not just the dark centre of the visual.
-// It is deliberately close to the visible .078 opening so balls that reach its
-// edge do not bounce off an invisible, over-sized cushion.
-export const POCKET_R = 0.060;
+export const TABLE_X = 1.2325;
+export const TABLE_Z = 0.6425;
+export const TABLE_EDGE_X = 1.24;
+export const TABLE_EDGE_Z = 0.645;
+export const POCKET_R = BALL_R * 1.5;
+export const POCKET_OUTER_R = BALL_R * 1.8;
+export const CUSHION_THICKNESS = 0.105;
+export const POCKET_CAPTURE_RADIUS = POCKET_OUTER_R + BALL_R;
+const POCKET_EDGE_CENTER_OFFSET = BALL_R + TABLE_EDGE_Z - TABLE_Z;
+export const POCKET_JAW_CLEARANCE = Math.sqrt(POCKET_CAPTURE_RADIUS ** 2 - POCKET_EDGE_CENTER_OFFSET ** 2);
+export const CORNER_POCKET_JAW_CLEARANCE = POCKET_JAW_CLEARANCE + 0.008;
+export const POCKET_JAW_REACH = 0.04;
+export const POCKET_X = TABLE_EDGE_X;
+export const POCKET_Z = TABLE_EDGE_Z;
+export const BREAK_LINE_X = -0.52;
 export const POCKETS = [
-  [-TABLE_X, -TABLE_Z], [0, -TABLE_Z], [TABLE_X, -TABLE_Z],
-  [-TABLE_X, TABLE_Z], [0, TABLE_Z], [TABLE_X, TABLE_Z]
+  [-POCKET_X, -POCKET_Z], [0, -POCKET_Z], [POCKET_X, -POCKET_Z],
+  [-POCKET_X, POCKET_Z], [0, POCKET_Z], [POCKET_X, POCKET_Z]
 ];
 
 export function isInBreakKitchen(x, z) {
-  return x >= -TABLE_X + BALL_R && x <= -0.52 && Math.abs(z) <= TABLE_Z - BALL_R;
+  return x >= -TABLE_X + BALL_R && x <= BREAK_LINE_X && Math.abs(z) <= TABLE_Z - BALL_R;
 }
 export const FIXED_DT = 1 / 240;
 const ROLL_FRICTION = 0.82;
 const CUSHION_RESTITUTION = 0.86;
 const BALL_RESTITUTION = 0.97;
 const STOP_SPEED = 0.012;
+const RAIL_SEGMENTS = [];
 
+function createRailSegment(start, end, axis = 'jaw', side = 0) {
+  const dx = end.x - start.x, dz = end.z - start.z;
+  const length = Math.hypot(dx, dz) || 1;
+  let nx = -dz / length, nz = dx / length;
+  const midX = (start.x + end.x) / 2, midZ = (start.z + end.z) / 2;
+  if (-midX * nx - midZ * nz < 0) { nx = -nx; nz = -nz; }
+  return { start, end, nx, nz, axis, side };
+}
+
+export function pocketJawCurvePoints(start, end, pocket) {
+  const segmentCount = 6;
+  const midX = (start.x + end.x) / 2, midZ = (start.z + end.z) / 2;
+  const awayX = midX - pocket.x, awayZ = midZ - pocket.z;
+  const awayLength = Math.hypot(awayX, awayZ) || 1;
+  const controlX = midX - awayX / awayLength * 0.04;
+  const controlZ = midZ - awayZ / awayLength * 0.04;
+  return Array.from({ length: segmentCount + 1 }, (_, index) => {
+    const t = index / segmentCount, inverseT = 1 - t;
+    return {
+      x: inverseT * inverseT * start.x + 2 * inverseT * t * controlX + t * t * end.x,
+      z: inverseT * inverseT * start.z + 2 * inverseT * t * controlZ + t * t * end.z
+    };
+  });
+}
+
+function addCurvedJawSegments(start, end, pocket) {
+  const points = pocketJawCurvePoints(start, end, pocket);
+  for (let i = 0; i < points.length - 1; i++) {
+    RAIL_SEGMENTS.push(createRailSegment(points[i], points[i + 1]));
+  }
+}
+
+for (const sideZ of [-1, 1]) {
+  for (const sideX of [-1, 1]) {
+    RAIL_SEGMENTS.push(createRailSegment(
+      { x: sideX * POCKET_JAW_CLEARANCE, z: sideZ * TABLE_Z },
+      { x: sideX * (POCKET_X - CORNER_POCKET_JAW_CLEARANCE), z: sideZ * TABLE_Z },
+      'horizontal',
+      sideZ
+    ));
+    addCurvedJawSegments(
+      { x: sideX * (POCKET_X - CORNER_POCKET_JAW_CLEARANCE), z: sideZ * TABLE_Z },
+      { x: sideX * (POCKET_X - CORNER_POCKET_JAW_CLEARANCE + POCKET_JAW_REACH), z: sideZ * (TABLE_Z + CUSHION_THICKNESS) },
+      { x: sideX * POCKET_X, z: sideZ * POCKET_Z }
+    );
+    addCurvedJawSegments(
+      { x: sideX * TABLE_X, z: sideZ * (POCKET_Z - CORNER_POCKET_JAW_CLEARANCE) },
+      { x: sideX * (TABLE_X + CUSHION_THICKNESS), z: sideZ * (POCKET_Z - CORNER_POCKET_JAW_CLEARANCE + POCKET_JAW_REACH) },
+      { x: sideX * POCKET_X, z: sideZ * POCKET_Z }
+    );
+  }
+}
+for (const sideZ of [-1, 1]) {
+  for (const sideX of [-1, 1]) {
+    RAIL_SEGMENTS.push(createRailSegment(
+      { x: sideX * POCKET_JAW_CLEARANCE, z: sideZ * TABLE_Z },
+      { x: sideX * (POCKET_JAW_CLEARANCE - POCKET_JAW_REACH), z: sideZ * (TABLE_Z + CUSHION_THICKNESS) }
+    ));
+  }
+}
+for (const sideX of [-1, 1]) {
+  RAIL_SEGMENTS.push(createRailSegment(
+    { x: sideX * TABLE_X, z: -(POCKET_Z - CORNER_POCKET_JAW_CLEARANCE) },
+    { x: sideX * TABLE_X, z: POCKET_Z - CORNER_POCKET_JAW_CLEARANCE },
+    'vertical',
+    sideX
+  ));
+}
 export function createBall(id, x, z, kind = 'solid') {
-  return { id, x, z, vx: 0, vz: 0, spinX: 0, spinZ: 0, active: true, kind, pocketed: false };
+  return { id, x, z, vx: 0, vz: 0, spinX: 0, spinZ: 0, spinDirX: 1, spinDirZ: 0, active: true, kind, pocketed: false };
 }
 export function allStopped(balls) {
-  return balls.every(b => !b.active || Math.hypot(b.vx, b.vz) < 0.035);
+  return balls.every(b => !b.active || (Math.hypot(b.vx, b.vz) < 0.035 && Math.hypot(b.spinX, b.spinZ) < 0.035));
 }
 export function nearestPocket(x, z) {
   let best = null, bestD = Infinity;
@@ -40,7 +118,7 @@ function pocketCapture(ball, events) {
     const dx = px - ball.x, dz = pz - ball.z;
     const d = Math.hypot(dx, dz);
     // Slightly generous capture radius makes pocket entry reliable at fixed timestep.
-    if (d < POCKET_R + BALL_R * 0.52) {
+    if (d < POCKET_CAPTURE_RADIUS) {
       ball.active = false; ball.pocketed = true; ball.vx = 0; ball.vz = 0;
       events.pocketed.push({ id: ball.id, kind: ball.kind, pocket: i });
       return true;
@@ -48,27 +126,43 @@ function pocketCapture(ball, events) {
   }
   return false;
 }
-function inMouthForXRail(z) {
-  const gap = POCKET_R + BALL_R * 0.52;
-  return Math.abs(Math.abs(z) - TABLE_Z) < gap;
-}
-function inMouthForZRail(x) {
-  const gap = POCKET_R + BALL_R * 0.52;
-  return Math.abs(Math.abs(x) - TABLE_X) < gap || Math.abs(x) < gap;
+function getRailContact(ball, rail) {
+  const dx = rail.end.x - rail.start.x, dz = rail.end.z - rail.start.z;
+  const lengthSq = dx * dx + dz * dz;
+  const projection = Math.max(0, Math.min(1,
+    ((ball.x - rail.start.x) * dx + (ball.z - rail.start.z) * dz) / lengthSq
+  ));
+  const closestX = rail.start.x + projection * dx;
+  const closestZ = rail.start.z + projection * dz;
+  const offsetX = ball.x - closestX, offsetZ = ball.z - closestZ;
+  const distanceSq = offsetX * offsetX + offsetZ * offsetZ;
+  if (distanceSq >= BALL_R * BALL_R) return null;
+  const inwardDistance = offsetX * rail.nx + offsetZ * rail.nz;
+  if (inwardDistance < -0.0005) return null;
+  const distance = Math.sqrt(distanceSq);
+  const nx = distance > 1e-8 ? offsetX / distance : rail.nx;
+  const nz = distance > 1e-8 ? offsetZ / distance : rail.nz;
+  const normalVelocity = ball.vx * nx + ball.vz * nz;
+  if (normalVelocity >= 0) return null;
+  return { distanceSq, closestX, closestZ, nx, nz, normalVelocity, rail };
 }
 function cushion(ball, events) {
-  const minX = -TABLE_X + BALL_R, maxX = TABLE_X - BALL_R;
-  const minZ = -TABLE_Z + BALL_R, maxZ = TABLE_Z - BALL_R;
-  if (ball.x < minX && !inMouthForXRail(ball.z)) {
-    ball.x = minX; if (ball.vx < 0) { ball.vx = -ball.vx * CUSHION_RESTITUTION; ball.vz += ball.spinZ * 0.012; events.railHits++; }
-  } else if (ball.x > maxX && !inMouthForXRail(ball.z)) {
-    ball.x = maxX; if (ball.vx > 0) { ball.vx = -ball.vx * CUSHION_RESTITUTION; ball.vz += ball.spinZ * 0.012; events.railHits++; }
+  let contact = null;
+  for (const rail of RAIL_SEGMENTS) {
+    const candidate = getRailContact(ball, rail);
+    if (candidate && (!contact || candidate.distanceSq < contact.distanceSq)) contact = candidate;
   }
-  if (ball.z < minZ && !inMouthForZRail(ball.x)) {
-    ball.z = minZ; if (ball.vz < 0) { ball.vz = -ball.vz * CUSHION_RESTITUTION; ball.vx += ball.spinX * 0.012; events.railHits++; }
-  } else if (ball.z > maxZ && !inMouthForZRail(ball.x)) {
-    ball.z = maxZ; if (ball.vz > 0) { ball.vz = -ball.vz * CUSHION_RESTITUTION; ball.vx += ball.spinX * 0.012; events.railHits++; }
+  if (!contact) return;
+  ball.x = contact.closestX + contact.nx * BALL_R;
+  ball.z = contact.closestZ + contact.nz * BALL_R;
+  ball.vx -= (1 + CUSHION_RESTITUTION) * contact.normalVelocity * contact.nx;
+  ball.vz -= (1 + CUSHION_RESTITUTION) * contact.normalVelocity * contact.nz;
+  if (contact.rail.axis === 'horizontal') {
+    ball.vx -= contact.rail.side * ball.spinX * 0.08;
+  } else if (contact.rail.axis === 'vertical') {
+    ball.vz += contact.rail.side * ball.spinX * 0.08;
   }
+  events.railHits++;
 }
 function collidePair(a, b, events) {
   if (!a.active || !b.active) return;
@@ -92,14 +186,14 @@ function collidePair(a, b, events) {
     // Small tangential impulse approximates throw/english transfer.
     const tx = -nz, tz = nx;
     const vt = rvx * tx + rvz * tz;
-    const tangential = Math.max(-0.035, Math.min(0.035, vt * 0.035 + (a.spinX + b.spinX) * 0.001));
+    const tangential = Math.max(-0.035, Math.min(0.035, vt * 0.035 + (a.spinX + b.spinX) * 0.018));
     a.vx += tangential * tx; a.vz += tangential * tz;
     b.vx -= tangential * tx; b.vz -= tangential * tz;
     events.ballHits++;
     events.contacts.push({ a: a.id, b: b.id });
   }
 }
-export function stepPhysics(balls, dt = FIXED_DT) {
+function stepPhysicsSubstep(balls, dt) {
   const events = { pocketed: [], railHits: 0, ballHits: 0, contacts: [] };
   for (const b of balls) {
     if (!b.active) continue;
@@ -107,8 +201,18 @@ export function stepPhysics(balls, dt = FIXED_DT) {
     // Exponential rolling resistance behaves consistently across frame rates.
     const damping = Math.exp(-ROLL_FRICTION * dt);
     b.vx *= damping; b.vz *= damping;
-    b.spinX *= Math.exp(-1.7 * dt); b.spinZ *= Math.exp(-1.7 * dt);
-    if (Math.hypot(b.vx, b.vz) < STOP_SPEED) { b.vx = 0; b.vz = 0; }
+    b.spinX *= Math.exp(-2.2 * dt); b.spinZ *= Math.exp(-2.2 * dt);
+    const speed = Math.hypot(b.vx, b.vz);
+    if (speed > 0.001) {
+      const directionX = b.vx / speed, directionZ = b.vz / speed;
+      const sideSpin = b.spinX * speed * 0.08 * dt;
+      b.vx -= directionZ * sideSpin;
+      b.vz += directionX * sideSpin;
+    }
+    const followSpin = b.spinZ * 0.65 * dt;
+    b.vx += b.spinDirX * followSpin;
+    b.vz += b.spinDirZ * followSpin;
+    if (Math.hypot(b.vx, b.vz) < STOP_SPEED && Math.hypot(b.spinX, b.spinZ) < 0.035) { b.vx = 0; b.vz = 0; }
     // Pocket test before cushions so corner/side openings do not act as walls.
     if (pocketCapture(b, events)) continue;
     cushion(b, events);
@@ -121,13 +225,30 @@ export function stepPhysics(balls, dt = FIXED_DT) {
   }
   return events;
 }
+export function stepPhysics(balls, dt = FIXED_DT) {
+  const maxSpeed = balls.reduce((max, ball) => ball.active ? Math.max(max, Math.hypot(ball.vx, ball.vz)) : max, 0);
+  const substepCount = Math.max(1, Math.ceil(maxSpeed * dt / (BALL_R * 0.5)));
+  const substepDt = dt / substepCount;
+  const events = { pocketed: [], railHits: 0, ballHits: 0, contacts: [] };
+  for (let i = 0; i < substepCount; i++) {
+    const substepEvents = stepPhysicsSubstep(balls, substepDt);
+    events.pocketed.push(...substepEvents.pocketed);
+    events.railHits += substepEvents.railHits;
+    events.ballHits += substepEvents.ballHits;
+    events.contacts.push(...substepEvents.contacts);
+  }
+  return events;
+}
 export function applyShot(cueBall, direction, power, spin = { x: 0, y: 0 }) {
   const p = Math.max(0, Math.min(1, power));
-  const speed = 0.35 + p * 3.35;
+  const speed = (0.35 + p * 4.65) * 1.8;
   cueBall.vx = direction.x * speed;
   cueBall.vz = direction.z * speed;
   cueBall.spinX = Math.max(-1, Math.min(1, spin.x)) * p;
   cueBall.spinZ = Math.max(-1, Math.min(1, spin.y)) * p;
+  const directionLength = Math.hypot(direction.x, direction.z) || 1;
+  cueBall.spinDirX = direction.x / directionLength;
+  cueBall.spinDirZ = direction.z / directionLength;
   cueBall.active = true;
   cueBall.pocketed = false;
 }

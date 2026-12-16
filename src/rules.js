@@ -1,7 +1,7 @@
 export function initialGameState() {
   return {
     currentPlayer: 0, groups: [null, null], tableOpen: true,
-    breakShot: true, ballInHand: false, gameOver: false, winner: null,
+    breakShot: true, ballInHand: false, ballInHandPlaced: false, gameOver: false, winner: null,
     shotNumber: 0, message: 'Player 1 breaks. Aim and pull back to shoot.',
     lastFoul: null
   };
@@ -41,7 +41,7 @@ export function evaluateShot(state, report, remaining, remainingBefore = remaini
     const cleared = ownGroup && remainingBefore[ownGroup] === 0;
     const wins = cleared && !cueScratch && !wrongFirst && !state.breakShot;
     return { ...state, gameOver: true, winner: wins ? player : opponent,
-      ballInHand: false, lastFoul: wins ? null : (cueScratch ? 'Cue scratch on 8-ball' : '8-ball potted too early'),
+      ballInHand: false, ballInHandPlaced: false, lastFoul: wins ? null : (cueScratch ? 'Cue scratch on 8-ball' : '8-ball potted too early'),
       message: wins ? `Player ${player + 1} wins!` : `Player ${opponent + 1} wins! 8-ball foul.` };
   }
 
@@ -66,7 +66,7 @@ export function evaluateShot(state, report, remaining, remainingBefore = remaini
     : `Player ${nextPlayer + 1}'s turn.`;
   return {
     ...state, currentPlayer: nextPlayer, groups, tableOpen,
-    breakShot: false, ballInHand: foul, lastFoul: reason,
+    breakShot: false, ballInHand: foul, ballInHandPlaced: false, lastFoul: reason,
     shotNumber: state.shotNumber + 1, message
   };
 }
