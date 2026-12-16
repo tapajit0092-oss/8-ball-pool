@@ -9,6 +9,10 @@ const $ = selector => selector.startsWith('.') || selector.startsWith('#')
   ? document.querySelector(selector)
   : document.getElementById(selector);
 const app=document.querySelector('#app');
+const coarsePointerMedia=window.matchMedia('(pointer: coarse)');
+const compactViewportMedia=window.matchMedia('(max-width: 760px)');
+const detectTouchPlayMode=()=>navigator.maxTouchPoints>0||coarsePointerMedia.matches||compactViewportMedia.matches;
+let touchPlayMode=detectTouchPlayMode();
 app.innerHTML=`
 <div id="shell">
   <header class="topbar compact-header">
@@ -23,6 +27,11 @@ app.innerHTML=`
       
       <div class="table-hint" id="table-hint">Drag backwards from the cue ball to aim and set power</div>
       <div class="power-wrap"><span>POWER</span><div class="power-track"><div id="power-fill"></div></div><b id="power-value">0%</b></div>
+      <div class="touch-shot-control" id="touch-shot-control" role="group" aria-label="Shot power. Drag right to set power and release to shoot.">
+        <div class="touch-shot-heading"><span>SHOT POWER</span><b id="touch-shot-value">0%</b></div>
+        <div class="touch-shot-track"><div class="touch-shot-fill" id="touch-shot-fill"></div><span class="touch-shot-thumb" id="touch-shot-thumb"></span></div>
+        <small>DRAG RIGHT · RELEASE TO SHOOT</small>
+      </div>
       <div class="stage-actions">
         <div class="power-big"><div class="power-big-fill" id="side-power"></div></div>
         <button id="shoot-btn" class="shoot-btn" disabled>TAKE SHOT <span>↗</span></button>
@@ -55,8 +64,31 @@ app.innerHTML=`
   <footer class="footer"><span id="network-mode">LOCAL / ONLINE ROOMS</span><span>FIXED-STEP PHYSICS</span><span>R TO RESET · P TO PAUSE</span></footer>
   <div id="modal" class="modal hidden"><div class="modal-card"><div class="modal-kicker">ROYAL POOL CLUB</div><h1 id="modal-title">YOUR TURN</h1><p id="modal-text"></p><button id="modal-action" class="shoot-btn">CONTINUE</button></div></div>
   <div id="online-modal" class="modal hidden"><div class="modal-card"><button id="online-close" class="close">×</button><div class="modal-kicker">PLAY WITH A FRIEND</div><h1>ONLINE MATCH</h1><p>Create a private room and share its code, or join a friend using their room code. Both players need this page open.</p><div class="online-controls"><button id="create-room" class="shoot-btn">CREATE ROOM</button><div class="join-row"><input id="room-code" maxlength="8" placeholder="ROOM CODE" autocomplete="off"><button id="join-room" class="shoot-btn">JOIN</button></div><div id="online-status">Not connected</div></div></div></div>
-  <div id="help-modal" class="modal hidden"><div class="modal-card help-card"><button id="close-help" class="close">×</button><div class="modal-kicker">HOW TO PLAY</div><h1>MASTER THE TABLE</h1><p>Move your pointer around the cue ball to aim. Hold the mouse and pull away from the cue ball to build power. Release to shoot. Use the spin control to add top, back or side spin.</p><p>Player 1 breaks. The first legal numbered-ball pot after the break assigns solids or stripes. Pot your group to keep your turn. Clear your group before attempting the 8-ball. Scratch, wrong first contact or failing to contact a rail/ball after contact is a foul.</p><button id="close-help-2" class="shoot-btn">GOT IT</button></div></div>
+  <div id="help-modal" class="modal hidden"><div class="modal-card help-card"><button id="close-help" class="close">×</button><div class="modal-kicker">HOW TO PLAY</div><h1>MASTER THE TABLE</h1><p id="aiming-help">Move your pointer around the cue ball to aim. Hold the mouse and pull away from the cue ball to build power. Release to shoot. Use the spin control to add top, back or side spin.</p><p>Player 1 breaks. The first legal numbered-ball pot after the break assigns solids or stripes. Pot your group to keep your turn. Clear your group before attempting the 8-ball. Scratch, wrong first contact or failing to contact a rail/ball after contact is a foul.</p><button id="close-help-2" class="shoot-btn">GOT IT</button></div></div>
 </div>`;
+document.documentElement.classList.toggle('touch-play',touchPlayMode);
+if(touchPlayMode)$('aiming-help').textContent='Touch and move on the table to aim. Drag the shot-power bar at the bottom, then release to shoot. Use the spin control to add top, back or side spin.';
+
+function getWelcomeInstructions(){
+  return touchPlayMode
+    ?'Two-player local 8-ball. Touch the table to aim, then drag the shot-power bar at the bottom and release to shoot.'
+    :'Two-player local 8-ball. Player 1 breaks. Point in front of the cue ball, pull backwards to build power, then release to shoot.';
+}
+function syncTouchPlayMode(){
+  const next=detectTouchPlayMode();
+  if(next===touchPlayMode)return;
+  touchPlayMode=next;
+  document.documentElement.classList.toggle('touch-play',touchPlayMode);
+  $('aiming-help').textContent=touchPlayMode
+    ?'Touch and move on the table to aim. Drag the shot-power bar at the bottom, then release to shoot. Use the spin control to add top, back or side spin.'
+    :'Move your pointer around the cue ball to aim. Hold the mouse and pull away from the cue ball to build power. Release to shoot. Use the spin control to add top, back or side spin.';
+  if(!$('modal').classList.contains('hidden')&&$('modal-title').textContent==='WELCOME TO ROYAL POOL'){
+    $('modal-text').textContent=getWelcomeInstructions();
+  }
+  updatePlayerUI();
+}
+window.addEventListener('resize',syncTouchPlayMode);
+coarsePointerMedia.addEventListener?.('change',syncTouchPlayMode);
 
 const scene=new THREE.Scene();
 scene.background=new THREE.Color(0x101b22);
@@ -458,13 +490,14 @@ function updatePlayerUI(){
     groupHighlightKey=nextHighlightKey;
     groupHighlightStartedAt=performance.now();
   }
-  $('table-hint').textContent=game.ballInHand
+  const tableHint=game.ballInHand
     ?game.ballInHandPlaced?'BALL IN HAND: move the cue ball again or aim and shoot':'BALL IN HAND: place the cue ball on a legal spot'
     :breakPlacement?'BREAK: drag the cue ball within the marked left area, then aim and shoot':game.message;
+  $('table-hint').textContent=touchPlayMode?`${tableHint} · Touch to aim; use the power bar to shoot`:tableHint;
   const sideNote=$('side-note');
   if(sideNote)sideNote.textContent=game.ballInHand
     ?game.ballInHandPlaced?'You can reposition the cue ball until you shoot.':'Place the cue ball; you can move it again before shooting.'
-    :'Hold and pull back to set your shot.';
+    :touchPlayMode?'Touch the table to aim. Set power below and release to shoot.':'Hold and pull back to set your shot.';
 }
 function updateBallProgress(player){
   const group=game.groups[player];
@@ -553,6 +586,7 @@ function updateAim(point){
   if(touchAimActive){
     const dx=point.x-cue.x,dz=point.z-cue.z,len=Math.hypot(dx,dz);
     if(len>.02)aimTargetDirection={x:dx/len,z:dz/len};
+    return;
   }
   shotPower=calculatePullPower(pullStartPoint,point,lockedAimDirection,cueSensitivity*referenceViewHeight/cameraViewHeight);
   if(!touchAimActive)aimDirection={x:lockedAimDirection.x,z:lockedAimDirection.z};
@@ -674,12 +708,21 @@ function updateGroupHighlights(now){
     ring.scale.setScalar(.88+.18*pulse);
   }
 }
+function resetTouchShotControl(){
+  const control=$('touch-shot-control');
+  $('touch-shot-fill').style.width='0%';
+  $('touch-shot-thumb').style.left='0%';
+  $('touch-shot-value').textContent='0%';
+  control.setAttribute('aria-label','Shot power. Drag right to set power and release to shoot.');
+  control.classList.remove('is-active');
+  touchShotActive=false;
+}
 function shoot(){
   if(onlineRole==='guest'){
     if(!canControlTurn()||game.gameOver||!allStopped(balls)||(game.ballInHand&&!game.ballInHandPlaced)||shotPower<.035)return;
     sendNetwork({type:'shot',direction:aimDirection,power:shotPower,spin});
     game.ballInHand=false;game.ballInHandPlaced=false;
-    aiming=false;pointerDown=false;shotPower=0;guideLine.visible=false;targetLine.visible=false;
+    aiming=false;pointerDown=false;shotPower=0;resetTouchShotControl();guideLine.visible=false;targetLine.visible=false;
     $('power-fill').style.width='0%';$('side-power').style.width='0%';$('power-value').textContent='0%';
     updatePlayerUI();
     return;
@@ -693,13 +736,58 @@ function shoot(){
   if(breakGuideGroup)breakGuideGroup.visible=false;
   applyShot(cue,aimDirection,shotPower,spin);
   shotEvents={pocketed:[],railHits:0,ballHits:0};firstObject=null;anyContact=false;railCount=0;
-  game.shotNumber++;aiming=false;pointerDown=false;shotPower=0;
+  game.shotNumber++;aiming=false;pointerDown=false;shotPower=0;resetTouchShotControl();
   guideLine.visible=false;targetLine.visible=false;cueGroup.visible=false;
   $('power-fill').style.width='0%';$('side-power').style.width='0%';$('power-value').textContent='0%';
   $('shoot-btn').disabled=true;
   updatePlayerUI();
 }
 $('shoot-btn').addEventListener('click',shoot);
+const touchShotControl=$('touch-shot-control');
+let touchShotActive=false;
+function setTouchShotPower(power){
+  shotPower=THREE.MathUtils.clamp(power,0,1);
+  const percent=Math.round(shotPower*100);
+  $('touch-shot-fill').style.width=`${percent}%`;
+  $('touch-shot-thumb').style.left=`${percent}%`;
+  $('touch-shot-value').textContent=`${percent}%`;
+  touchShotControl.setAttribute('aria-label',`Shot power ${percent} percent. Drag right to set power and release to shoot.`);
+  $('power-fill').style.width=`${percent}%`;
+  $('side-power').style.width=`${percent}%`;
+  $('power-value').textContent=`${percent}%`;
+  sendAimState();
+}
+function updateTouchShotPower(clientX){
+  const rect=$('.touch-shot-track').getBoundingClientRect();
+  setTouchShotPower((clientX-rect.left)/rect.width);
+}
+touchShotControl.addEventListener('pointerdown',e=>{
+  if(!touchPlayMode||game.gameOver||paused||!allStopped(balls)||!canControlTurn()||(game.ballInHand&&!game.ballInHandPlaced))return;
+  e.preventDefault();
+  touchShotActive=true;aiming=true;
+  touchShotControl.classList.add('is-active');
+  touchShotControl.setPointerCapture(e.pointerId);
+  updateTouchShotPower(e.clientX);
+  updatePlayerUI();
+});
+touchShotControl.addEventListener('pointermove',e=>{
+  if(touchShotActive)updateTouchShotPower(e.clientX);
+});
+touchShotControl.addEventListener('pointerup',e=>{
+  if(!touchShotActive)return;
+  updateTouchShotPower(e.clientX);
+  touchShotActive=false;
+  touchShotControl.classList.remove('is-active');
+  if(shotPower>=.035)shoot();
+  else{setTouchShotPower(0);updatePlayerUI();}
+});
+touchShotControl.addEventListener('pointercancel',()=>{
+  if(!touchShotActive)return;
+  touchShotActive=false;
+  touchShotControl.classList.remove('is-active');
+  setTouchShotPower(0);
+  updatePlayerUI();
+});
 renderer.domElement.addEventListener('pointerdown',e=>{
   if(game.gameOver||paused||!allStopped(balls)||!canControlTurn())return;
   const p=screenToTable(e.clientX,e.clientY),cue=balls.find(b=>b.id===0);
@@ -737,7 +825,7 @@ renderer.domElement.addEventListener('pointerdown',e=>{
     lockedAimDirection={x:aimDirection.x,z:aimDirection.z};
   }
   pullStartPoint={x:p.x,z:p.z};
-  pointerDown=true;touchAimActive=e.pointerType==='touch';aiming=true;shotPower=0;
+  pointerDown=true;touchAimActive=touchPlayMode;aiming=true;shotPower=0;
   renderer.domElement.setPointerCapture(e.pointerId);updateAim(p);updatePlayerUI();
 });
 renderer.domElement.addEventListener('pointermove',e=>{
@@ -756,6 +844,7 @@ renderer.domElement.addEventListener('pointermove',e=>{
 });
 renderer.domElement.addEventListener('pointerup',e=>{
   if(!pointerDown)return;pointerDown=false;
+  const wasTouchAiming=touchAimActive;
   touchAimActive=false;
   if(cueBallPlacement){
     cueBallPlacement=false;
@@ -776,7 +865,10 @@ renderer.domElement.addEventListener('pointerup',e=>{
     }
     return;
   }
-  if(aiming)shoot();
+  if(aiming&&!wasTouchAiming)shoot();
+});
+renderer.domElement.addEventListener('pointercancel',()=>{
+  pointerDown=false;touchAimActive=false;cueBallPlacement=false;
 });
 window.addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
@@ -900,7 +992,7 @@ function animate(now){
     if(Math.abs(ax-aimDirection.x)+Math.abs(az-aimDirection.z)>.0001){
       aimDirection={x:ax,z:az};
       const cue=balls.find(b=>b.id===0);if(cue&&cue.active)drawGuide(cue);
-      if(touchAimActive)sendAimState();
+      if(touchPlayMode&&aiming)sendAimState();
     }
   }
   updateRemoteCuePreview(frame);
@@ -919,6 +1011,6 @@ function resize(){
 }
 new ResizeObserver(resize).observe($('viewport'));resize();
 updatePlayerUI();
-showModal('WELCOME TO ROYAL POOL','Two-player local 8-ball. Player 1 breaks. Point in front of the cue ball, pull backwards to build power, then release to shoot.','START RACK');
+showModal('WELCOME TO ROYAL POOL',getWelcomeInstructions(),'START RACK');
 $('modal-action').addEventListener('click',()=>{hideModal();});
 requestAnimationFrame(animate);

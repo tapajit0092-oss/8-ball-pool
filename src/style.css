@@ -249,3 +249,27 @@ html,body,#app{width:100%;height:100%;overflow:hidden}
 .match-hud{border-radius:18px}
 .player-card{border-radius:12px}
 .spin-open{border-radius:50%;box-shadow:0 4px 16px #0008,inset 0 1px 0 #ffffff25}
+
+html.touch-play .touch-shot-control{
+ display:block;position:absolute;z-index:11;left:50%;
+ bottom:calc(8px + env(safe-area-inset-bottom));transform:translateX(-50%);
+ width:min(520px,calc(100% - 24px));padding:9px 13px 8px;
+ border:1px solid #d6b66f99;border-radius:12px;
+ background:linear-gradient(145deg,#172c3ceF,#071522f5);
+ box-shadow:0 6px 22px #000a,inset 0 1px 0 #ffffff20;
+ touch-action:none;user-select:none
+}
+.touch-shot-control{display:none}
+html.touch-play .touch-shot-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;color:#e4d7b6;font-size:9px;font-weight:900;letter-spacing:1.5px}
+html.touch-play .touch-shot-heading b{color:#f2ce79;font-size:11px}
+html.touch-play .touch-shot-track{position:relative;height:14px;border:1px solid #ffffff36;border-radius:9px;background:linear-gradient(90deg,#173b37,#4c4930 55%,#54342e);box-shadow:inset 0 2px 4px #0009}
+html.touch-play .touch-shot-fill{position:absolute;inset:0 auto 0 0;width:0;border-radius:8px;background:linear-gradient(90deg,#31d3c4,#e8c66d 68%,#ef7258);box-shadow:0 0 12px #58d7c788;transition:width .06s linear}
+html.touch-play .touch-shot-thumb{position:absolute;top:50%;left:0;width:22px;height:22px;transform:translate(-50%,-50%);border:2px solid #fff4d0;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff5cf,#e5b95f 65%,#8d6332);box-shadow:0 1px 8px #000b,0 0 10px #e6c46e88;transition:left .06s linear;animation:touch-shot-pulse 1.8s ease-in-out infinite}
+html.touch-play .touch-shot-control small{display:block;margin-top:7px;color:#b9c9d2;text-align:center;font-size:7px;font-weight:900;letter-spacing:1.2px}
+html.touch-play .touch-shot-control.is-active{border-color:#f1d184;box-shadow:0 7px 25px #000c,0 0 18px #e2bc6744}
+html.touch-play .touch-shot-control.is-active .touch-shot-thumb{animation:none;transform:translate(-50%,-50%) scale(1.12)}
+html.touch-play .power-wrap{display:none}
+html.touch-play .stage-actions{top:52px;right:10px;bottom:auto}
+html.touch-play .stage-actions .shoot-btn{display:none}
+html.touch-play .table-hint{bottom:calc(92px + env(safe-area-inset-bottom));max-width:calc(100% - 24px);white-space:normal;text-align:center}
+@keyframes touch-shot-pulse{0%,100%{box-shadow:0 1px 8px #000b,0 0 7px #e6c46e55}50%{box-shadow:0 1px 8px #000b,0 0 15px #e6c46eaa}}
