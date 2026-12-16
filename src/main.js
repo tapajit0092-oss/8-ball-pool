@@ -85,7 +85,7 @@ const ballMeshes=new Map();
 const balls=[];
 const groupHighlightRings=new Map();
 let game=initialGameState();
-let aiming=false, pointerDown=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
+let aiming=false, pointerDown=false, touchAimActive=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
 let cueSensitivity=1.0, pullStartPoint={x:0,z:0};
 let aimTargetDirection={x:1,z:0};
 const pocketAnimations=new Map();
@@ -548,10 +548,14 @@ function updateAim(point){
     }
     return;
   }
-  // Aim direction is captured at pointer-down. Dragging only changes pull distance.
+  // Mouse aiming stays locked during the power pull; touch movement can steer aim.
   const referenceViewHeight=window.innerWidth<700?1.82:1.72;
+  if(touchAimActive){
+    const dx=point.x-cue.x,dz=point.z-cue.z,len=Math.hypot(dx,dz);
+    if(len>.02)aimTargetDirection={x:dx/len,z:dz/len};
+  }
   shotPower=calculatePullPower(pullStartPoint,point,lockedAimDirection,cueSensitivity*referenceViewHeight/cameraViewHeight);
-  aimDirection={x:lockedAimDirection.x,z:lockedAimDirection.z};
+  if(!touchAimActive)aimDirection={x:lockedAimDirection.x,z:lockedAimDirection.z};
   $('power-fill').style.width=`${shotPower*100}%`;
   $('side-power').style.width=`${shotPower*100}%`;
   $('power-value').textContent=`${Math.round(shotPower*100)}%`;
@@ -733,7 +737,7 @@ renderer.domElement.addEventListener('pointerdown',e=>{
     lockedAimDirection={x:aimDirection.x,z:aimDirection.z};
   }
   pullStartPoint={x:p.x,z:p.z};
-  pointerDown=true;aiming=true;shotPower=0;
+  pointerDown=true;touchAimActive=e.pointerType==='touch';aiming=true;shotPower=0;
   renderer.domElement.setPointerCapture(e.pointerId);updateAim(p);updatePlayerUI();
 });
 renderer.domElement.addEventListener('pointermove',e=>{
@@ -752,6 +756,7 @@ renderer.domElement.addEventListener('pointermove',e=>{
 });
 renderer.domElement.addEventListener('pointerup',e=>{
   if(!pointerDown)return;pointerDown=false;
+  touchAimActive=false;
   if(cueBallPlacement){
     cueBallPlacement=false;
     const cue=balls.find(b=>b.id===0);
@@ -887,7 +892,7 @@ function animate(now){
   if(allStopped(balls)&&!game.gameOver&&(!game.ballInHand||game.ballInHandPlaced)&&guideLine.visible===false){
     const cue=balls.find(b=>b.id===0);if(cue&&cue.active)drawGuide(cue);
   }
-  if(!pointerDown&&(!game.ballInHand||game.ballInHandPlaced)&&allStopped(balls)&&canControlTurn()){
+  if((!pointerDown||touchAimActive)&&(!game.ballInHand||game.ballInHandPlaced)&&allStopped(balls)&&canControlTurn()){
     const blend=1-Math.exp(-18*frame);
     let ax=aimDirection.x+(aimTargetDirection.x-aimDirection.x)*blend;
     let az=aimDirection.z+(aimTargetDirection.z-aimDirection.z)*blend;
@@ -895,6 +900,7 @@ function animate(now){
     if(Math.abs(ax-aimDirection.x)+Math.abs(az-aimDirection.z)>.0001){
       aimDirection={x:ax,z:az};
       const cue=balls.find(b=>b.id===0);if(cue&&cue.active)drawGuide(cue);
+      if(touchAimActive)sendAimState();
     }
   }
   updateRemoteCuePreview(frame);
