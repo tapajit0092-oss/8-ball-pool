@@ -117,7 +117,7 @@ const ballMeshes=new Map();
 const balls=[];
 const groupHighlightRings=new Map();
 let game=initialGameState();
-let aiming=false, pointerDown=false, touchAimActive=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
+let aiming=false, pointerDown=false, touchAimActive=false, touchAimStartPoint=null, touchAimMoved=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
 let cueSensitivity=1.0, pullStartPoint={x:0,z:0};
 let aimTargetDirection={x:1,z:0};
 const pocketAnimations=new Map();
@@ -816,7 +816,8 @@ renderer.domElement.addEventListener('pointerdown',e=>{
     }
   }
   const dx=p.x-cue.x,dz=p.z-cue.z,len=Math.hypot(dx,dz);
-  if(len>.025){
+  const continuingTouchAim=touchPlayMode&&aiming;
+  if(len>.025&&!continuingTouchAim){
     aimTargetDirection={x:dx/len,z:dz/len};
     aimDirection={x:aimTargetDirection.x,z:aimTargetDirection.z};
     lockedAimDirection={x:aimDirection.x,z:aimDirection.z};
@@ -826,13 +827,22 @@ renderer.domElement.addEventListener('pointerdown',e=>{
   }
   pullStartPoint={x:p.x,z:p.z};
   pointerDown=true;touchAimActive=touchPlayMode;aiming=true;shotPower=0;
-  renderer.domElement.setPointerCapture(e.pointerId);updateAim(p);updatePlayerUI();
+  renderer.domElement.setPointerCapture(e.pointerId);
+  touchAimStartPoint=touchPlayMode?{x:e.clientX,y:e.clientY}:null;
+  touchAimMoved=false;
+  if(!continuingTouchAim)updateAim(p);
+  updatePlayerUI();
 });
 renderer.domElement.addEventListener('pointermove',e=>{
   if(pointerDown){
+    if(touchAimActive&&!touchAimMoved){
+      if(!touchAimStartPoint||Math.hypot(e.clientX-touchAimStartPoint.x,e.clientY-touchAimStartPoint.y)<1)return;
+      touchAimMoved=true;
+    }
     const p=screenToTable(e.clientX,e.clientY);lastPointer=p;updateAim(p);
     return;
   }
+  if(touchPlayMode)return;
   if(game.gameOver||paused||(game.ballInHand&&!game.ballInHandPlaced)||!allStopped(balls)||!canControlTurn())return;
   const cue=balls.find(b=>b.id===0);
   if(!cue||!cue.active)return;
@@ -845,7 +855,9 @@ renderer.domElement.addEventListener('pointermove',e=>{
 renderer.domElement.addEventListener('pointerup',e=>{
   if(!pointerDown)return;pointerDown=false;
   const wasTouchAiming=touchAimActive;
+  finishTouchAim(e);
   touchAimActive=false;
+  touchAimStartPoint=null;touchAimMoved=false;
   if(cueBallPlacement){
     cueBallPlacement=false;
     const cue=balls.find(b=>b.id===0);
@@ -867,8 +879,18 @@ renderer.domElement.addEventListener('pointerup',e=>{
   }
   if(aiming&&!wasTouchAiming)shoot();
 });
-renderer.domElement.addEventListener('pointercancel',()=>{
+function finishTouchAim(e){
+  if(!touchAimActive||cueBallPlacement)return;
+  const moved=touchAimMoved||(touchAimStartPoint&&Math.hypot(e.clientX-touchAimStartPoint.x,e.clientY-touchAimStartPoint.y)>=1);
+  if(moved)updateAim(screenToTable(e.clientX,e.clientY));
+  aimDirection={x:aimTargetDirection.x,z:aimTargetDirection.z};
+  const cue=balls.find(b=>b.id===0);if(cue?.active)drawGuide(cue);
+  sendAimState(true);
+}
+renderer.domElement.addEventListener('pointercancel',e=>{
+  finishTouchAim(e);
   pointerDown=false;touchAimActive=false;cueBallPlacement=false;
+  touchAimStartPoint=null;touchAimMoved=false;
 });
 window.addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
