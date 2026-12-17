@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { BALL_R, TABLE_X, TABLE_Z, TABLE_EDGE_X, TABLE_EDGE_Z, BREAK_LINE_X, POCKET_R, POCKET_OUTER_R, POCKET_X, POCKET_Z, CUSHION_THICKNESS, POCKET_JAW_CLEARANCE, CORNER_POCKET_JAW_CLEARANCE, POCKET_JAW_REACH, POCKETS, FIXED_DT, createBall, stepPhysics, applyShot, allStopped, legalCuePosition, calculatePullPower, isInBreakKitchen, pocketJawCurvePoints } from './physics.js';
 import { initialGameState, evaluateShot, getRemainingGroupBallIds } from './rules.js';
-import { continueTouchAimPoint } from './touchAim.js';
+import { continueTouchAimPoint, getTouchAimDirection } from './touchAim.js';
 import './style.css';
 
 // Accept both element IDs and CSS selectors. The spin control uses `.spin-ball`.
@@ -64,7 +64,7 @@ app.innerHTML=`
   </main>
   <footer class="footer"><span id="network-mode">LOCAL / ONLINE ROOMS</span><span>FIXED-STEP PHYSICS</span><span>R TO RESET · P TO PAUSE</span></footer>
   <div id="modal" class="modal hidden"><div class="modal-card"><div class="modal-kicker">ROYAL POOL CLUB</div><h1 id="modal-title">YOUR TURN</h1><p id="modal-text"></p><button id="modal-action" class="shoot-btn">CONTINUE</button></div></div>
-  <div id="online-modal" class="modal hidden"><div class="modal-card"><button id="online-close" class="close">×</button><div class="modal-kicker">PLAY WITH A FRIEND</div><h1>ONLINE MATCH</h1><p>Create a private room and share its code, or join a friend using their room code. Both players need this page open.</p><div class="online-controls"><button id="create-room" class="shoot-btn">CREATE ROOM</button><div class="join-row"><input id="room-code" maxlength="8" placeholder="ROOM CODE" autocomplete="off"><button id="join-room" class="shoot-btn">JOIN</button></div><div id="online-status">Not connected</div></div></div></div>
+  <div id="online-modal" class="modal hidden"><div class="modal-card"><button id="online-close" class="close">×</button><div class="modal-kicker">PLAY WITH A FRIEND</div><h1>ONLINE MATCH</h1><p>Create a private room and share its code, or join a friend using their room code. Each room supports two players.</p><div class="online-controls"><button id="create-room" class="shoot-btn">CREATE ROOM</button><div class="join-row"><input id="room-code" maxlength="8" placeholder="ROOM CODE" autocomplete="off"><button id="join-room" class="shoot-btn">JOIN</button></div><div id="online-status">Not connected</div></div></div></div>
   <div id="help-modal" class="modal hidden"><div class="modal-card help-card"><button id="close-help" class="close">×</button><div class="modal-kicker">HOW TO PLAY</div><h1>MASTER THE TABLE</h1><p id="aiming-help">Move your pointer around the cue ball to aim. Hold the mouse and pull away from the cue ball to build power. Release to shoot. Use the spin control to add top, back or side spin.</p><p>Player 1 breaks. The first legal numbered-ball pot after the break assigns solids or stripes. Pot your group to keep your turn. Clear your group before attempting the 8-ball. Scratch, wrong first contact or failing to contact a rail/ball after contact is a foul.</p><button id="close-help-2" class="shoot-btn">GOT IT</button></div></div>
 </div>`;
 document.documentElement.classList.toggle('touch-play',touchPlayMode);
@@ -118,7 +118,7 @@ const ballMeshes=new Map();
 const balls=[];
 const groupHighlightRings=new Map();
 let game=initialGameState();
-let aiming=false, pointerDown=false, touchAimActive=false, touchAimStartPoint=null, touchAimStartTablePoint=null, touchAimResumePoint=null, touchAimLastPoint=null, touchAimMoved=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
+let aiming=false, pointerDown=false, touchAimActive=false, touchAimStartPoint=null, touchAimStartTablePoint=null, touchAimResumePoint=null, touchAimLastPoint=null, touchAimSensitivityBasePoint=null, touchAimStartDirection=null, touchAimMoved=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
 let cueSensitivity=1.0, pullStartPoint={x:0,z:0};
 let aimTargetDirection={x:1,z:0};
 const pocketAnimations=new Map();
@@ -131,12 +131,14 @@ let remoteCueTarget=null;
 let groupHighlightKey='', groupHighlightStartedAt=0;
 let remoteWinnerShown=false;
 const onlineStatus = msg => { const el=$('online-status'); if(el) el.textContent=msg; };
-function setOnlineRole(role, room){
+function setOnlineRole(role, room, notification){
   onlineRole=role;onlineRoom=room;
   $('online-btn').textContent=role==='host'?'ROOM '+room:role==='guest'?'CONNECTED':'ONLINE PLAY';
-  $('online-status') && onlineStatus(role==='host'?`Room ${room} created. Share this code with your friend.`:`Connected to room ${room}.`);
+  onlineStatus(role==='host'
+    ?onlineConn?.open?`A player joined room ${room}.`:`Room ${room} created. Share this code with your friend.`
+    :`You joined room ${room}.`);
   $('online-modal').classList.add('hidden');
-  showToast(role==='host'?`Room code: ${room}`:'Friend connected');
+  showToast(notification||(role==='host'?`Room code: ${room}`:`You joined room ${room}`));
   updatePlayerUI();
 }
 function createRoomCode(){return Math.random().toString(36).slice(2,7).toUpperCase();}
@@ -148,11 +150,29 @@ async function createOnlineRoom(){
     onlinePeer=new Peer('royalpool-'+code.toLowerCase(),{debug:0});
     onlinePeer.on('open',()=>{setOnlineRole('host',code);});
     onlinePeer.on('connection',conn=>{
-      if(onlineConn){conn.close();return;}
+      if(onlineConn){
+        conn.on('open',()=>{
+          conn.send({type:'room-full'});
+          onlineStatus('Room full: only two players can join.');
+          showToast('Room is full. A third player was blocked.');
+          setTimeout(()=>conn.close(),500);
+        });
+        return;
+      }
       onlineConn=conn;
-      conn.on('open',()=>{conn.send({type:'welcome',room:code});setOnlineRole('host',code);});
+      conn.on('open',()=>{
+        conn.send({type:'welcome',room:code});
+        setOnlineRole('host',code,`A player joined room ${code}`);
+      });
       conn.on('data',handleNetworkMessage);
-      conn.on('close',()=>{onlineConn=null;onlineStatus('Friend disconnected');$('online-btn').textContent='ONLINE PLAY';onlineRole='offline';});
+      conn.on('close',()=>{
+        if(onlineConn!==conn)return;
+        onlineConn=null;onlineRole='host';onlineRoom=code;
+        onlineStatus(`Room ${code} is open. Waiting for a player.`);
+        $('online-btn').textContent='ROOM '+code;
+        showToast('Player disconnected. Room is open.');
+        updatePlayerUI();
+      });
     });
     onlinePeer.on('error',err=>onlineStatus('Connection error: '+err.type+'. Try another room code.'));
   }catch(e){onlineStatus('Could not start online service. Check your connection and reload.');}
@@ -166,10 +186,18 @@ async function joinOnlineRoom(){
     onlinePeer=new Peer(undefined,{debug:0});
     onlinePeer.on('open',()=>{
       onlineConn=onlinePeer.connect('royalpool-'+code.toLowerCase(),{reliable:true});
-      onlineConn.on('open',()=>{setOnlineRole('guest',code);});
+      onlineRoom=code;
+      onlineConn.on('open',()=>onlineStatus(`Connected. Waiting to join room ${code}…`));
       onlineConn.on('data',handleNetworkMessage);
       onlineConn.on('error',()=>onlineStatus('Could not connect. Check the room code.'));
-      onlineConn.on('close',()=>{onlineStatus('Host disconnected');onlineRole='offline';$('online-btn').textContent='ONLINE PLAY';});
+      const connection=onlineConn;
+      connection.on('close',()=>{
+        if(onlineConn!==connection)return;
+        onlineConn=null;
+        if(onlineRole==='offline')return;
+        onlineStatus('Host disconnected');showToast('Host disconnected');
+        onlineRole='offline';$('online-btn').textContent='ONLINE PLAY';
+      });
     });
     onlinePeer.on('error',err=>onlineStatus('Connection error: '+err.type));
   }catch(e){onlineStatus('Could not connect to online service.');}
@@ -227,7 +255,19 @@ function applyNetworkSnapshot(data){
 }
 function handleNetworkMessage(msg){
   if(!msg)return;
-  if(msg.type==='welcome'&&onlineRole==='guest'){onlineStatus('Connected to host');return;}
+  if(msg.type==='welcome'&&onlineRole==='offline'){
+    const room=msg.room||onlineRoom;
+    setOnlineRole('guest',room,`You joined room ${room}`);
+    return;
+  }
+  if(msg.type==='room-full'&&onlineRole==='offline'){
+    onlineStatus('Room is full. Only two players can join.');
+    showToast('Room is full. Try another room.');
+    const connection=onlineConn;onlineConn=null;
+    if(connection)connection.close();
+    $('online-btn').textContent='ONLINE PLAY';
+    return;
+  }
   if(msg.type==='snapshot'){applyNetworkSnapshot(msg.state);return;}
   if(onlineRole!=='host')return;
   if(msg.type==='aim'&&game.currentPlayer===1&&allStopped(balls)&&!game.gameOver&&(!game.ballInHand||game.ballInHandPlaced)){
@@ -585,8 +625,14 @@ function updateAim(point){
   // Mouse aiming stays locked during the power pull; touch movement can steer aim.
   const referenceViewHeight=window.innerWidth<700?1.82:1.72;
   if(touchAimActive){
-    const dx=point.x-cue.x,dz=point.z-cue.z,len=Math.hypot(dx,dz);
-    if(len>.02)aimTargetDirection={x:dx/len,z:dz/len};
+    if(touchAimStartDirection&&touchAimSensitivityBasePoint){
+      aimTargetDirection=getTouchAimDirection(
+        touchAimStartDirection,touchAimSensitivityBasePoint,point,cue,cueSensitivity
+      );
+    }else{
+      const dx=point.x-cue.x,dz=point.z-cue.z,len=Math.hypot(dx,dz);
+      if(len>.02)aimTargetDirection={x:dx/len,z:dz/len};
+    }
     return;
   }
   shotPower=calculatePullPower(pullStartPoint,point,lockedAimDirection,cueSensitivity*referenceViewHeight/cameraViewHeight);
@@ -834,6 +880,8 @@ renderer.domElement.addEventListener('pointerdown',e=>{
   touchAimResumePoint=continuingTouchAim
     ?touchAimLastPoint||{x:cue.x+aimDirection.x*.3,z:cue.z+aimDirection.z*.3}
     :null;
+  touchAimSensitivityBasePoint=touchAimResumePoint||p;
+  touchAimStartDirection={...aimTargetDirection};
   touchAimMoved=false;
   if(!continuingTouchAim){
     updateAim(p);
@@ -870,7 +918,8 @@ renderer.domElement.addEventListener('pointerup',e=>{
   const wasTouchAiming=touchAimActive;
   finishTouchAim(e);
   touchAimActive=false;
-  touchAimStartPoint=null;touchAimStartTablePoint=null;touchAimResumePoint=null;touchAimMoved=false;
+  touchAimStartPoint=null;touchAimStartTablePoint=null;touchAimResumePoint=null;
+  touchAimSensitivityBasePoint=null;touchAimStartDirection=null;touchAimMoved=false;
   if(cueBallPlacement){
     cueBallPlacement=false;
     const cue=balls.find(b=>b.id===0);
@@ -909,7 +958,8 @@ function finishTouchAim(e){
 renderer.domElement.addEventListener('pointercancel',e=>{
   finishTouchAim(e);
   pointerDown=false;touchAimActive=false;cueBallPlacement=false;
-  touchAimStartPoint=null;touchAimStartTablePoint=null;touchAimResumePoint=null;touchAimMoved=false;
+  touchAimStartPoint=null;touchAimStartTablePoint=null;touchAimResumePoint=null;
+  touchAimSensitivityBasePoint=null;touchAimStartDirection=null;touchAimMoved=false;
 });
 window.addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
