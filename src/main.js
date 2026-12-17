@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { BALL_R, TABLE_X, TABLE_Z, TABLE_EDGE_X, TABLE_EDGE_Z, BREAK_LINE_X, POCKET_R, POCKET_OUTER_R, POCKET_X, POCKET_Z, CUSHION_THICKNESS, POCKET_JAW_CLEARANCE, CORNER_POCKET_JAW_CLEARANCE, POCKET_JAW_REACH, POCKETS, FIXED_DT, createBall, stepPhysics, applyShot, allStopped, legalCuePosition, calculatePullPower, isInBreakKitchen, pocketJawCurvePoints } from './physics.js';
 import { initialGameState, evaluateShot, getRemainingGroupBallIds } from './rules.js';
+import { continueTouchAimPoint } from './touchAim.js';
 import './style.css';
 
 // Accept both element IDs and CSS selectors. The spin control uses `.spin-ball`.
@@ -117,7 +118,7 @@ const ballMeshes=new Map();
 const balls=[];
 const groupHighlightRings=new Map();
 let game=initialGameState();
-let aiming=false, pointerDown=false, touchAimActive=false, touchAimStartPoint=null, touchAimMoved=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
+let aiming=false, pointerDown=false, touchAimActive=false, touchAimStartPoint=null, touchAimStartTablePoint=null, touchAimResumePoint=null, touchAimLastPoint=null, touchAimMoved=false, aimDirection={x:1,z:0}, lockedAimDirection={x:1,z:0}, shotPower=0, spin={x:0,y:0};
 let cueSensitivity=1.0, pullStartPoint={x:0,z:0};
 let aimTargetDirection={x:1,z:0};
 const pocketAnimations=new Map();
@@ -829,8 +830,15 @@ renderer.domElement.addEventListener('pointerdown',e=>{
   pointerDown=true;touchAimActive=touchPlayMode;aiming=true;shotPower=0;
   renderer.domElement.setPointerCapture(e.pointerId);
   touchAimStartPoint=touchPlayMode?{x:e.clientX,y:e.clientY}:null;
+  touchAimStartTablePoint=touchPlayMode?p:null;
+  touchAimResumePoint=continuingTouchAim
+    ?touchAimLastPoint||{x:cue.x+aimDirection.x*.3,z:cue.z+aimDirection.z*.3}
+    :null;
   touchAimMoved=false;
-  if(!continuingTouchAim)updateAim(p);
+  if(!continuingTouchAim){
+    updateAim(p);
+    if(touchPlayMode)touchAimLastPoint=p;
+  }
   updatePlayerUI();
 });
 renderer.domElement.addEventListener('pointermove',e=>{
@@ -839,7 +847,12 @@ renderer.domElement.addEventListener('pointermove',e=>{
       if(!touchAimStartPoint||Math.hypot(e.clientX-touchAimStartPoint.x,e.clientY-touchAimStartPoint.y)<1)return;
       touchAimMoved=true;
     }
-    const p=screenToTable(e.clientX,e.clientY);lastPointer=p;updateAim(p);
+    const pointerPoint=screenToTable(e.clientX,e.clientY);
+    const p=touchAimActive&&touchAimResumePoint&&touchAimStartTablePoint
+      ?continueTouchAimPoint(pointerPoint,touchAimStartTablePoint,touchAimResumePoint)
+      :pointerPoint;
+    lastPointer=p;updateAim(p);
+    if(touchAimActive)touchAimLastPoint=p;
     return;
   }
   if(touchPlayMode)return;
@@ -857,7 +870,7 @@ renderer.domElement.addEventListener('pointerup',e=>{
   const wasTouchAiming=touchAimActive;
   finishTouchAim(e);
   touchAimActive=false;
-  touchAimStartPoint=null;touchAimMoved=false;
+  touchAimStartPoint=null;touchAimStartTablePoint=null;touchAimResumePoint=null;touchAimMoved=false;
   if(cueBallPlacement){
     cueBallPlacement=false;
     const cue=balls.find(b=>b.id===0);
@@ -882,7 +895,13 @@ renderer.domElement.addEventListener('pointerup',e=>{
 function finishTouchAim(e){
   if(!touchAimActive||cueBallPlacement)return;
   const moved=touchAimMoved||(touchAimStartPoint&&Math.hypot(e.clientX-touchAimStartPoint.x,e.clientY-touchAimStartPoint.y)>=1);
-  if(moved)updateAim(screenToTable(e.clientX,e.clientY));
+  if(moved){
+    const pointerPoint=screenToTable(e.clientX,e.clientY);
+    touchAimLastPoint=touchAimResumePoint&&touchAimStartTablePoint
+      ?continueTouchAimPoint(pointerPoint,touchAimStartTablePoint,touchAimResumePoint)
+      :pointerPoint;
+    updateAim(touchAimLastPoint);
+  }
   aimDirection={x:aimTargetDirection.x,z:aimTargetDirection.z};
   const cue=balls.find(b=>b.id===0);if(cue?.active)drawGuide(cue);
   sendAimState(true);
@@ -890,7 +909,7 @@ function finishTouchAim(e){
 renderer.domElement.addEventListener('pointercancel',e=>{
   finishTouchAim(e);
   pointerDown=false;touchAimActive=false;cueBallPlacement=false;
-  touchAimStartPoint=null;touchAimMoved=false;
+  touchAimStartPoint=null;touchAimStartTablePoint=null;touchAimResumePoint=null;touchAimMoved=false;
 });
 window.addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
